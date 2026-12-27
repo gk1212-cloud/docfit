@@ -284,6 +284,9 @@ func MergePDFs(pdfs [][]byte) ([]byte, int, error) {
 	if len(pdfs) == 0 {
 		return nil, 0, fmt.Errorf("no PDFs provided to merge")
 	}
+	if len(pdfs) > 100 {
+		return nil, 0, fmt.Errorf("too many PDFs to merge (max 100)")
+	}
 	if len(pdfs) == 1 {
 		res, err := FitPDF(pdfs[0], FitPDFOptions{StripMetadata: true})
 		if err != nil {

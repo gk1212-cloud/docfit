@@ -90,6 +90,9 @@ func FitImageWithMeta(img image.Image, beforeMeta MetadataReport, opts FitOption
 		}
 	}
 
+	if opts.Width > MaxImageDimension || opts.Height > MaxImageDimension || opts.MaxWidth > MaxImageDimension || opts.MaxHeight > MaxImageDimension {
+		return FitResult{}, fmt.Errorf("requested dimensions exceed safety limit (%d px)", MaxImageDimension)
+	}
 	var work *image.NRGBA
 	if opts.Width > 0 || opts.Height > 0 {
 		work = FitImage(img, opts.Width, opts.Height, mode)

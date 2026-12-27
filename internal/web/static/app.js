@@ -1,6 +1,9 @@
 (() => {
   const $ = (id) => document.getElementById(id);
 
+  const isWasmMode = document.documentElement.dataset.mode === "wasm";
+  let wasmLoaded = false;
+
   let allPresets = [];
   let categories = [];
   let activePreset = null;
@@ -9,14 +12,26 @@
   let beforeObjectURL = null;
 
   async function init() {
+    if ("serviceWorker" in navigator && isWasmMode) {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    }
+
     try {
-      const res = await fetch("/api/presets");
-      const data = await res.json();
+      let data;
+      if (isWasmMode) {
+        showStatus("Loading offline WebAssembly engine…", "");
+        await loadWasmEngine();
+        data = JSON.parse(window.docfitPresets());
+        hideStatus();
+      } else {
+        const res = await fetch("/api/presets");
+        data = await res.json();
+      }
       allPresets = data.presets || [];
       categories = data.categories || [];
       renderPresets("");
     } catch (e) {
-      showStatus("Failed to load built-in presets: " + e.message, "error");
+      showStatus("Failed to initialize docfit: " + e.message, "error");
     }
 
     $("presetSearch").addEventListener("input", (e) => renderPresets(e.target.value));
@@ -38,6 +53,34 @@
     $("fitBtn").addEventListener("click", runFit);
     $("mergeBtn").addEventListener("click", runMerge);
     $("downloadBtn").addEventListener("click", downloadResult);
+  }
+
+  async function loadWasmEngine() {
+    if (wasmLoaded && window.docfitReady) return;
+    if (typeof Go === "undefined") {
+      await new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = "wasm_exec.js";
+        s.onload = resolve;
+        s.onerror = () => reject(new Error("Could not load wasm_exec.js"));
+        document.head.appendChild(s);
+      });
+    }
+    const go = new Go();
+    let result;
+    if (WebAssembly.instantiateStreaming) {
+      try {
+        result = await WebAssembly.instantiateStreaming(fetch("docfit.wasm"), go.importObject);
+      } catch (_) {
+        const bytes = await (await fetch("docfit.wasm")).arrayBuffer();
+        result = await WebAssembly.instantiate(bytes, go.importObject);
+      }
+    } else {
+      const bytes = await (await fetch("docfit.wasm")).arrayBuffer();
+      result = await WebAssembly.instantiate(bytes, go.importObject);
+    }
+    go.run(result.instance);
+    wasmLoaded = true;
   }
 
   function renderPresets(query) {
@@ -117,27 +160,50 @@
     $("mergeBtn").hidden = files.length < 2;
   }
 
-  function buildForm(fd) {
-    const fmt = $("optFormat").value;
-    fd.append("format", fmt);
-    if ($("optMinKB").value) fd.append("min_kb", $("optMinKB").value);
-    if ($("optMaxKB").value) fd.append("max_kb", $("optMaxKB").value);
-    const w = $("optWidth").value;
-    const h = $("optHeight").value;
-    if (activePreset && !activePreset.width && activePreset.max_width && w == activePreset.max_width) {
-      fd.append("max_width", w);
-      fd.append("max_height", h);
+  function collectOptions() {
+    const opts = {
+      format: $("optFormat").value || "auto",
+      min_kb: parseInt($("optMinKB").value, 10) || 0,
+      max_kb: parseInt($("optMaxKB").value, 10) || 0,
+      width: 0,
+      height: 0,
+      max_width: 0,
+      max_height: 0,
+      dpi: parseInt($("optDPI").value, 10) || 200,
+      fit_mode: $("optFitMode").value,
+      page_size: $("optPageSize").value,
+      strip_metadata: $("optStrip").checked,
+      enhance_signature: $("optSig").checked,
+      grayscale: $("optGray").checked,
+      allow_downscale: $("optDownscale").checked,
+    };
+    const w = parseInt($("optWidth").value, 10) || 0;
+    const h = parseInt($("optHeight").value, 10) || 0;
+    if (activePreset && !activePreset.width && activePreset.max_width && w === activePreset.max_width) {
+      opts.max_width = w;
+      opts.max_height = h;
     } else {
-      if (w) fd.append("width", w);
-      if (h) fd.append("height", h);
+      opts.width = w;
+      opts.height = h;
     }
-    fd.append("dpi", $("optDPI").value || "200");
-    fd.append("fit_mode", $("optFitMode").value);
-    fd.append("page_size", $("optPageSize").value);
-    fd.append("strip_metadata", $("optStrip").checked ? "true" : "false");
-    fd.append("enhance_signature", $("optSig").checked ? "true" : "false");
-    fd.append("grayscale", $("optGray").checked ? "true" : "false");
-    fd.append("allow_downscale", $("optDownscale").checked ? "true" : "false");
+    return opts;
+  }
+
+  function buildForm(fd, opts) {
+    fd.append("format", opts.format);
+    if (opts.min_kb) fd.append("min_kb", String(opts.min_kb));
+    if (opts.max_kb) fd.append("max_kb", String(opts.max_kb));
+    if (opts.max_width) fd.append("max_width", String(opts.max_width));
+    if (opts.max_height) fd.append("max_height", String(opts.max_height));
+    if (opts.width) fd.append("width", String(opts.width));
+    if (opts.height) fd.append("height", String(opts.height));
+    fd.append("dpi", String(opts.dpi));
+    fd.append("fit_mode", opts.fit_mode);
+    fd.append("page_size", opts.page_size);
+    fd.append("strip_metadata", opts.strip_metadata ? "true" : "false");
+    fd.append("enhance_signature", opts.enhance_signature ? "true" : "false");
+    fd.append("grayscale", opts.grayscale ? "true" : "false");
+    fd.append("allow_downscale", opts.allow_downscale ? "true" : "false");
   }
 
   async function runFit() {
@@ -146,12 +212,20 @@
     $("fitBtn").disabled = true;
     $("fitBtn").textContent = "Processing...";
     try {
-      const fd = new FormData();
-      fd.append("file", files[0]);
-      buildForm(fd);
-      const res = await fetch("/api/fit", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Processing failed");
+      const opts = collectOptions();
+      let data;
+      if (isWasmMode) {
+        const bytes = new Uint8Array(await files[0].arrayBuffer());
+        data = JSON.parse(window.docfitFit(files[0].name, bytes, JSON.stringify(opts)));
+        if (data.error) throw new Error(data.error);
+      } else {
+        const fd = new FormData();
+        fd.append("file", files[0]);
+        buildForm(fd, opts);
+        const res = await fetch("/api/fit", { method: "POST", body: fd });
+        data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Processing failed");
+      }
       showResult(data, files[0]);
     } catch (e) {
       showStatus(e.message, "error");
@@ -167,12 +241,23 @@
     $("mergeBtn").disabled = true;
     $("mergeBtn").textContent = "Merging...";
     try {
-      const fd = new FormData();
-      files.forEach((f) => fd.append("files", f));
-      buildForm(fd);
-      const res = await fetch("/api/merge", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Merge failed");
+      const opts = collectOptions();
+      let data;
+      if (isWasmMode) {
+        const items = [];
+        for (const f of files) {
+          items.push({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
+        }
+        data = JSON.parse(window.docfitMerge(items, JSON.stringify(opts)));
+        if (data.error) throw new Error(data.error);
+      } else {
+        const fd = new FormData();
+        files.forEach((f) => fd.append("files", f));
+        buildForm(fd, opts);
+        const res = await fetch("/api/merge", { method: "POST", body: fd });
+        data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Merge failed");
+      }
       showResult(data, null);
     } catch (e) {
       showStatus(e.message, "error");

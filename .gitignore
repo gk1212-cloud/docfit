@@ -1,7 +1,8 @@
-# Binaries
+# Binaries & build artifacts
 /docfit
 /bin/
 /dist/
+/site/
 *.exe
 
 # Temp / test outputs

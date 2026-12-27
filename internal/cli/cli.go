@@ -172,7 +172,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	exitCode := 0
 
 	for _, path := range files {
-		data, err := os.ReadFile(path)
+		data, err := readFileSafe(path)
 		if err != nil {
 			fmt.Fprintf(stderr, "error reading %s: %v\n", path, err)
 			exitCode = 1
@@ -386,7 +386,7 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 	exitCode := 0
 
 	for _, inPath := range files {
-		inBytes, err := os.ReadFile(inPath)
+		inBytes, err := readFileSafe(inPath)
 		if err != nil {
 			fmt.Fprintf(stderr, "error reading %s: %v\n", inPath, err)
 			exitCode = 1
@@ -510,7 +510,7 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 			exitCode = 1
 			continue
 		}
-		if err := os.WriteFile(dst, outBytes, 0o644); err != nil {
+		if err := os.WriteFile(dst, outBytes, 0o600); err != nil {
 			fmt.Fprintf(stderr, "error writing %s: %v\n", dst, err)
 			exitCode = 1
 			continue
@@ -579,7 +579,7 @@ func cmdScrub(args []string, stdout, stderr io.Writer) int {
 	var results []map[string]any
 	exitCode := 0
 	for _, inPath := range files {
-		data, err := os.ReadFile(inPath)
+		data, err := readFileSafe(inPath)
 		if err != nil {
 			fmt.Fprintf(stderr, "error reading %s: %v\n", inPath, err)
 			exitCode = 1
@@ -628,7 +628,7 @@ func cmdScrub(args []string, stdout, stderr io.Writer) int {
 			exitCode = 1
 			continue
 		}
-		if err := os.WriteFile(dst, out, 0o644); err != nil {
+		if err := os.WriteFile(dst, out, 0o600); err != nil {
 			fmt.Fprintf(stderr, "error writing %s: %v\n", dst, err)
 			exitCode = 1
 			continue
@@ -683,7 +683,7 @@ func cmdMerge(args []string, stdout, stderr io.Writer) int {
 	rawInputs := make([][]byte, 0, len(files))
 
 	for _, path := range files {
-		b, err := os.ReadFile(path)
+		b, err := readFileSafe(path)
 		if err != nil {
 			fmt.Fprintf(stderr, "error reading %s: %v\n", path, err)
 			return 1
@@ -775,7 +775,7 @@ func cmdMerge(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if err := os.WriteFile(*outPath, out, 0o644); err != nil {
+	if err := os.WriteFile(*outPath, out, 0o600); err != nil {
 		fmt.Fprintf(stderr, "error writing %s: %v\n", *outPath, err)
 		return 1
 	}
@@ -868,6 +868,22 @@ func emitJSON(w io.Writer, v any) int {
 		return 1
 	}
 	return 0
+}
+
+const maxCLIFileBytes = 100 << 20 // 100 MB safety cap
+
+func readFileSafe(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("path is a directory")
+	}
+	if info.Size() > maxCLIFileBytes {
+		return nil, fmt.Errorf("file exceeds safety limit (%d MB)", maxCLIFileBytes>>20)
+	}
+	return os.ReadFile(path)
 }
 
 // moveFlagsFirst allows POSIX-style mixed ordering like "docfit fit a.jpg --preset ssc-photo".

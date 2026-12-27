@@ -59,15 +59,81 @@ func NewServer(customPresets []presets.Preset) (*Server, error) {
 	return s, nil
 }
 
-// Handler returns the root http.Handler with strict localhost security headers.
+// Handler returns the root http.Handler with strict localhost security headers,
+// DNS-rebinding Host validation, and cross-origin CSRF protection.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAllowedHost(r.Host) {
+			writeError(w, http.StatusForbidden, "forbidden host header")
+			return
+		}
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/") {
+			if !isSameOrigin(r) {
+				writeError(w, http.StatusForbidden, "cross-origin request blocked")
+				return
+			}
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), interest-cohort=()")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Pragma", "no-cache")
+		}
 		s.mux.ServeHTTP(w, r)
 	})
+}
+
+func isAllowedHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	h := host
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		h = parsed
+	}
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func isSameOrigin(r *http.Request) bool {
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs == "cross-site" {
+		return false
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		// Same-origin non-browser clients (e.g. curl/tests) omit Origin.
+		return true
+	}
+	originHost := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(origin), "http://"), "https://")
+	if idx := strings.IndexByte(originHost, '/'); idx >= 0 {
+		originHost = originHost[:idx]
+	}
+	return originHost == strings.ToLower(r.Host) || isAllowedHost(originHost)
+}
+
+func sanitizeFilename(name string) string {
+	base := filepath.Base(strings.TrimSpace(name))
+	base = strings.TrimSuffix(base, filepath.Ext(base))
+	var b strings.Builder
+	for _, r := range base {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		case r == ' ':
+			b.WriteByte('_')
+		}
+		if b.Len() >= 80 {
+			break
+		}
+	}
+	out := strings.Trim(b.String(), "._-")
+	if out == "" {
+		return "document"
+	}
+	return out
 }
 
 // ListenAndServe binds strictly to localhost (127.0.0.1) unless host is explicitly overridden.
@@ -87,6 +153,10 @@ func (s *Server) ListenAndServe(host string, port int, onReady func(url string))
 	srv := &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 	return srv.Serve(ln)
 }
@@ -181,7 +251,7 @@ func (s *Server) handleFit(w http.ResponseWriter, r *http.Request) {
 
 	opts := parseFormOptions(r)
 	isPDFInput := bytes.HasPrefix(data, []byte("%PDF-"))
-	baseName := strings.TrimSuffix(filepath.Base(header.Filename), filepath.Ext(header.Filename))
+	baseName := sanitizeFilename(header.Filename)
 
 	if isPDFInput {
 		res, err := pdfproc.FitPDF(data, pdfproc.FitPDFOptions{
@@ -317,6 +387,10 @@ func (s *Server) handleMerge(w http.ResponseWriter, r *http.Request) {
 	files := r.MultipartForm.File["files"]
 	if len(files) == 0 {
 		writeError(w, http.StatusBadRequest, "upload at least one image or PDF")
+		return
+	}
+	if len(files) > 50 {
+		writeError(w, http.StatusBadRequest, "maximum 50 files per merge")
 		return
 	}
 	opts := parseFormOptions(r)

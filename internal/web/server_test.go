@@ -20,7 +20,7 @@ func TestServerPresetsAndFitAPI(t *testing.T) {
 	h := srv.Handler()
 
 	// GET /api/presets
-	req := httptest.NewRequest(http.MethodGet, "/api/presets", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/api/presets", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -31,7 +31,7 @@ func TestServerPresetsAndFitAPI(t *testing.T) {
 	}
 
 	// GET / (embedded index.html)
-	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("100% Offline")) {
@@ -60,7 +60,7 @@ func TestServerPresetsAndFitAPI(t *testing.T) {
 	_ = mw.WriteField("dpi", "200")
 	_ = mw.Close()
 
-	req = httptest.NewRequest(http.MethodPost, "/api/fit", &body)
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/api/fit", &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

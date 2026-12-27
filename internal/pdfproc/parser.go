@@ -54,8 +54,20 @@ var (
 	reObjStm     = regexp.MustCompile(`/Type\s*/ObjStm\b`)
 )
 
+const (
+	// MaxPDFBytes caps raw PDF input size processed in memory.
+	MaxPDFBytes = 50 << 20 // 50 MB
+	// MaxPDFObjectID prevents sparse object-ID bombs (e.g. "999999999 0 obj").
+	MaxPDFObjectID = 100_000
+	// MaxPDFObjects caps total indirect objects parsed from a single PDF.
+	MaxPDFObjects = 25_000
+)
+
 // InspectPDF extracts version, page count, embedded image counts, and metadata leaks.
 func InspectPDF(data []byte) (PDFReport, error) {
+	if len(data) > MaxPDFBytes {
+		return PDFReport{}, fmt.Errorf("PDF exceeds maximum allowed size (%d MB)", MaxPDFBytes>>20)
+	}
 	if !bytes.HasPrefix(data, []byte("%PDF-")) {
 		return PDFReport{}, fmt.Errorf("not a valid PDF file (missing %%PDF- header)")
 	}
@@ -159,7 +171,13 @@ func parseObjects(data []byte) (objs []pdfObject, rootID, infoID int) {
 	locs := reObjStart.FindAllSubmatchIndex(data, -1)
 	seen := make(map[int]int) // id -> index in objs (last definition wins for incremental updates)
 	for _, loc := range locs {
+		if len(objs) >= MaxPDFObjects {
+			break
+		}
 		id, _ := strconv.Atoi(string(data[loc[2]:loc[3]]))
+		if id <= 0 || id > MaxPDFObjectID {
+			continue
+		}
 		gen, _ := strconv.Atoi(string(data[loc[4]:loc[5]]))
 		bodyStart := loc[1]
 		// Trim single leading newline if present.

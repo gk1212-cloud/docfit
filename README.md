@@ -56,22 +56,41 @@ ssc_photo.jpg
 
 ---
 
-## Quick Start
+## Easy Setup on Every Device
+
+### Android & iOS (Zero App Store, Works Offline!)
+`docfit` ships as a **WebAssembly Progressive Web App (PWA)** powered by the exact same Go engine running 100% inside your phone's browser sandbox:
+1. Open the hosted GitHub Pages app (`https://gk1212-cloud.github.io/docfit/` once published).
+2. **Android (Chrome/Firefox):** Tap `⋮` → **Install app** / **Add to Home screen**.
+3. **iOS (Safari):** Tap **Share** → **Add to Home Screen**.
+4. Works in **airplane mode** after first load—your photos never leave your phone.
+
+### Linux & macOS (one-line verified install)
+```bash
+curl -fsSL https://raw.githubusercontent.com/gk1212-cloud/docfit/main/scripts/install.sh | sh
+```
+> Automatically downloads the right `amd64`/`arm64` static binary and **verifies its SHA-256 checksum** before installing.
+
+### Windows (PowerShell one-line verified install)
+```powershell
+irm https://raw.githubusercontent.com/gk1212-cloud/docfit/main/scripts/install.ps1 | iex
+```
+> Automatically verifies `SHA256SUMS.txt` and installs to `%LOCALAPPDATA%\Programs\docfit`.
 
 ### Build from source (requires Go 1.24+, zero downloads)
 
 ```bash
 git clone https://github.com/gk1212-cloud/docfit.git
 cd docfit
-make build
-./bin/docfit version
+make build   # static CLI + local web UI in bin/docfit
+make web     # offline Android/iOS/browser WASM PWA in site/
 ```
 
-### Launch the Offline Web UI
+### Launch the Offline Web UI (Desktop)
 
 ```bash
-./bin/docfit serve
-# Opens on http://127.0.0.1:8765 — zero external CDNs, works in airplane mode
+docfit serve
+# Opens on http://127.0.0.1:8765 — zero external CDNs, DNS-rebinding & CSRF protected
 ```
 
 ### Common CLI Workflows
@@ -214,6 +233,16 @@ make release  # Linux/macOS/Windows static binaries in dist/
 - Planned enhancements: manual interactive crop box in the local Web UI, batch ZIP download, WebP decoding, and smart black-box PII redaction rectangles.
 
 ---
+
+## Security & Privacy
+
+`docfit` is intentionally hardened to process sensitive identity documents safely:
+- **Zero external dependencies** (`go.mod` is pure Go stdlib — zero supply-chain bloat)
+- **Decompression-bomb & overflow guards** (pre-flight header dimension checks, `int64` BMP bounds, sparse PDF object-ID caps)
+- **Hardened local HTTP server** (loopback `Host` validation, CSRF `Origin`/`Sec-Fetch-Site` checks, `Cache-Control: no-store`, strict CSP, filename sanitization)
+- **Private file permissions** (`0600` outputs on POSIX systems) & **SHA-256 verified** `CGO_ENABLED=0 -trimpath` releases
+
+See [SECURITY.md](SECURITY.md) for the full threat model and vulnerability reporting process.
 
 ## License
 
