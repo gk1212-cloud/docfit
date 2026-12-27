@@ -97,8 +97,14 @@ body {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding-right: 4px;
+  padding-right: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: #2f415c transparent;
 }
+.preset-list::-webkit-scrollbar { width: 6px; }
+.preset-list::-webkit-scrollbar-track { background: transparent; }
+.preset-list::-webkit-scrollbar-thumb { background: #2f415c; border-radius: 999px; }
+.preset-list::-webkit-scrollbar-thumb:hover { background: #3f5578; }
 .cat-title {
   font-size: 0.72rem;
   text-transform: uppercase;
@@ -197,13 +203,13 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 14px;
+  gap: 16px;
   margin-bottom: 16px;
-  flex-wrap: wrap;
 }
+.controls-head > div:first-child { flex: 1; min-width: 0; }
 .controls-head h3 { margin: 0; font-size: 1.05rem; }
-.muted { margin: 3px 0 0; color: var(--muted); font-size: 0.84rem; }
-.actions { display: flex; gap: 10px; }
+.muted { margin: 3px 0 0; color: var(--muted); font-size: 0.84rem; line-height: 1.35; }
+.actions { display: flex; gap: 10px; flex-shrink: 0; }
 
 .btn {
   border: 1px solid transparent;
@@ -354,6 +360,7 @@ body {
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; }
   .sidebar { max-height: 280px; position: static; }
+  .controls-head { flex-wrap: wrap; }
   .grid { grid-template-columns: repeat(2, 1fr); }
   .stats-row { grid-template-columns: repeat(2, 1fr); }
   .preview-grid { grid-template-columns: 1fr; }
