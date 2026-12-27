@@ -20,6 +20,7 @@
    - **Decompression-bomb guard:** Image headers are checked with `image.DecodeConfig` *before* allocating pixel buffers (max `12,000 px` per edge, `64 MP` total).
    - **Integer-overflow guard:** Uncompressed BMP decoding validates dimensions, bit depth, and offsets using `int64` arithmetic.
    - **PDF DoS guards:** Rejects PDFs over 50 MB, ignores sparse object-ID bombs (`> 100,000`), caps parsed objects (`25,000`), and limits merge counts.
+   - **Archive / OOXML zip-bomb & zip-slip guards:** Caps entries (`2,000`), caps per-entry (`50 MB`) and total (`150 MB`) decompressed bytes via `io.LimitReader`, and rejects `..` / absolute entry paths.
 6. **Private File Permissions:** CLI outputs are created with `0600` (owner read/write only) on POSIX systems so documents formatted on shared computers are not world-readable.
 7. **Reproducible, Verifiable Releases:** Binaries are built with `CGO_ENABLED=0 -trimpath` and published with `SHA256SUMS.txt`. Both `scripts/install.sh` and `scripts/install.ps1` verify SHA-256 checksums before installing.
 

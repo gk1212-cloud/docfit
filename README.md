@@ -103,6 +103,16 @@ docfit fit photo.jpg --preset us-visa -o ds160.jpg
 # Whiten a phone photo of your signature and fit 10–20 KB
 docfit fit sig.jpg --preset ibps-signature --enhance-signature
 
+# Compress Word, PowerPoint & Excel files (.docx / .pptx / .xlsx) to target KB
+# Keeps layout & text 100% intact, strips docProps author leaks, re-encodes embedded media
+docfit fit deck.pptx --max-kb 2000
+docfit fit report.docx --max-kb 500
+
+# Compress ANY other file (CSV, TXT, JSON, LOG, binary...) to ZIP or GZIP
+docfit fit records.csv               # creates records-fit.zip (Deflate max)
+docfit fit records.csv --format gz   # creates records-fit.gz
+docfit zip notes.txt photo.jpg data.csv -o bundle.zip
+
 # Convert scanned ID images into a single A4 PDF under 300 KB
 docfit merge front.jpg back.jpg --max-kb 300 -o pan_doc.pdf
 

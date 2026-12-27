@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall/js"
 
+	"github.com/gk1212-cloud/docfit/internal/fileproc"
 	"github.com/gk1212-cloud/docfit/internal/imgproc"
 	"github.com/gk1212-cloud/docfit/internal/pdfproc"
 	"github.com/gk1212-cloud/docfit/internal/presets"
@@ -46,6 +47,7 @@ type apiResponse struct {
 	Height     int      `json:"height,omitempty"`
 	Pages      int      `json:"pages,omitempty"`
 	DPI        int      `json:"dpi,omitempty"`
+	Entries    int      `json:"entries,omitempty"`
 	BeforeSize int      `json:"before_size,omitempty"`
 	AfterSize  int      `json:"after_size,omitempty"`
 	Quality    int      `json:"quality,omitempty"`
@@ -63,6 +65,7 @@ func main() {
 	js.Global().Set("docfitPresets", js.FuncOf(handlePresets))
 	js.Global().Set("docfitFit", js.FuncOf(handleFit))
 	js.Global().Set("docfitMerge", js.FuncOf(handleMerge))
+	js.Global().Set("docfitZip", js.FuncOf(handleZip))
 	js.Global().Set("docfitReady", js.ValueOf(true))
 	select {} // keep runtime alive for browser calls
 }
@@ -94,8 +97,45 @@ func handleFit(_ js.Value, args []js.Value) any {
 		opts.Format = "auto"
 	}
 	baseName := sanitizeFilename(filename)
+	isPDF := bytes.HasPrefix(data, []byte("%PDF-"))
+	isImg := imgproc.InspectMetadata(data).Format != "unknown"
+	fmtLower := strings.ToLower(opts.Format)
 
-	if bytes.HasPrefix(data, []byte("%PDF-")) {
+	if fmtLower == "zip" || fmtLower == "gz" || fmtLower == "gzip" || (!isPDF && !isImg) {
+		res, err := fileproc.Compress(filename, data, fileproc.Options{
+			Format:        fmtLower,
+			MinKB:         opts.MinKB,
+			MaxKB:         opts.MaxKB,
+			DPI:           opts.DPI,
+			Grayscale:     opts.Grayscale,
+			StripMetadata: opts.StripMetadata,
+		})
+		if err != nil {
+			return errJSON(err.Error())
+		}
+		outName := baseName + "-fit." + res.Ext
+		if res.Ext == "gz" {
+			outName = filepath.Base(filename) + ".gz"
+		}
+		return marshal(apiResponse{
+			Filename:   outName,
+			Format:     res.Ext,
+			MimeType:   res.MimeType,
+			Entries:    res.Entries,
+			BeforeSize: len(data),
+			AfterSize:  res.SizeBytes,
+			Quality:    res.Quality,
+			Downscaled: res.Downscaled,
+			InRange:    res.InRange,
+			Warning:    res.Warning,
+			BeforeLeak: nonNil(res.BeforeLeaks),
+			AfterLeak:  nonNil(res.AfterLeaks),
+			LeaksWiped: res.LeaksWiped,
+			DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+		})
+	}
+
+	if isPDF {
 		res, err := pdfproc.FitPDF(data, pdfproc.FitPDFOptions{
 			MinKB:         opts.MinKB,
 			MaxKB:         opts.MaxKB,
@@ -346,6 +386,49 @@ func handleMerge(_ js.Value, args []js.Value) any {
 		AfterLeak:  []string{},
 		LeaksWiped: leaksBefore,
 		DataBase64: base64.StdEncoding.EncodeToString(out),
+	})
+}
+
+func handleZip(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return errJSON("expected (itemsArray, optionsJSON)")
+	}
+	arr := args[0]
+	n := arr.Length()
+	if n == 0 {
+		return errJSON("upload at least one file")
+	}
+	if n > fileproc.MaxArchiveEntries {
+		return errJSON("too many files")
+	}
+	var opts wasmOptions
+	_ = json.Unmarshal([]byte(args[1].String()), &opts)
+	names := make([]string, 0, n)
+	payloads := make([][]byte, 0, n)
+	totalIn := 0
+	for i := 0; i < n; i++ {
+		item := arr.Index(i)
+		b := copyJSBytes(item.Get("bytes"))
+		names = append(names, item.Get("name").String())
+		payloads = append(payloads, b)
+		totalIn += len(b)
+	}
+	res, err := fileproc.PackToZIP(names, payloads, fileproc.Options{MaxKB: opts.MaxKB})
+	if err != nil {
+		return errJSON(err.Error())
+	}
+	return marshal(apiResponse{
+		Filename:   "docfit-archive.zip",
+		Format:     res.Ext,
+		MimeType:   res.MimeType,
+		Entries:    res.Entries,
+		BeforeSize: totalIn,
+		AfterSize:  res.SizeBytes,
+		InRange:    res.InRange,
+		Warning:    res.Warning,
+		BeforeLeak: []string{},
+		AfterLeak:  []string{},
+		DataBase64: base64.StdEncoding.EncodeToString(res.Data),
 	})
 }
 

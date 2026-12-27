@@ -52,6 +52,7 @@
 
     $("fitBtn").addEventListener("click", runFit);
     $("mergeBtn").addEventListener("click", runMerge);
+    $("zipBtn").addEventListener("click", runZip);
     $("downloadBtn").addEventListener("click", downloadResult);
   }
 
@@ -158,6 +159,7 @@
     });
     $("fitBtn").disabled = files.length === 0;
     $("mergeBtn").hidden = files.length < 2;
+    $("zipBtn").hidden = files.length < 2;
   }
 
   function collectOptions() {
@@ -231,7 +233,39 @@
       showStatus(e.message, "error");
     } finally {
       $("fitBtn").disabled = files.length === 0;
-      $("fitBtn").textContent = "Format Document";
+      $("fitBtn").textContent = "Compress / Format";
+    }
+  }
+
+  async function runZip() {
+    if (!files.length) return;
+    hideStatus();
+    $("zipBtn").disabled = true;
+    $("zipBtn").textContent = "Packing...";
+    try {
+      const opts = collectOptions();
+      let data;
+      if (isWasmMode) {
+        const items = [];
+        for (const f of files) {
+          items.push({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
+        }
+        data = JSON.parse(window.docfitZip(items, JSON.stringify(opts)));
+        if (data.error) throw new Error(data.error);
+      } else {
+        const fd = new FormData();
+        files.forEach((f) => fd.append("files", f));
+        buildForm(fd, opts);
+        const res = await fetch("/api/zip", { method: "POST", body: fd });
+        data = await res.json();
+        if (!res.ok) throw new Error(data.error || "ZIP packing failed");
+      }
+      showResult(data, files.length === 1 ? files[0] : null);
+    } catch (e) {
+      showStatus(e.message, "error");
+    } finally {
+      $("zipBtn").disabled = false;
+      $("zipBtn").textContent = "Pack as ZIP";
     }
   }
 
@@ -287,6 +321,8 @@
     $("statDelta").textContent = (pct > 0 ? "+" : "") + pct + "%";
     if (data.format === "pdf") {
       $("statDims").textContent = `PDF • ${data.pages || 1} page${(data.pages || 1) > 1 ? "s" : ""}`;
+    } else if (["docx", "pptx", "xlsx", "zip", "gz"].includes(data.format)) {
+      $("statDims").textContent = `${data.format.toUpperCase()}${data.entries ? ` • ${data.entries} entry/ies` : ""}`;
     } else {
       $("statDims").textContent = `${data.width}×${data.height} px @ ${data.dpi} DPI`;
     }
@@ -309,7 +345,7 @@
       img.src = beforeObjectURL;
       beforeStage.appendChild(img);
     } else if (origFile) {
-      beforeStage.innerHTML = `<div class="pdf-note">Original PDF<br>${esc(origFile.name)} (${fmtBytes(origFile.size)})</div>`;
+      beforeStage.innerHTML = `<div class="pdf-note">Original file<br>${esc(origFile.name)} (${fmtBytes(origFile.size)})</div>`;
     } else {
       beforeStage.innerHTML = `<div class="pdf-note">${files.length} files combined (${fmtBytes(data.before_size)} total)</div>`;
     }
@@ -318,6 +354,8 @@
     afterStage.innerHTML = "";
     if (data.format === "pdf") {
       afterStage.innerHTML = `<div class="pdf-note">Ready PDF • ${data.pages || 1} page(s) • ${fmtBytes(data.after_size)}${data.quality ? ` • JPEG q=${data.quality}` : ""}<br><br>Click <strong>Download</strong> to save locally.</div>`;
+    } else if (["docx", "pptx", "xlsx", "zip", "gz"].includes(data.format)) {
+      afterStage.innerHTML = `<div class="pdf-note">Ready ${esc(data.format.toUpperCase())} • ${fmtBytes(data.after_size)}${data.quality ? ` • media q=${data.quality}` : ""}<br><br>Click <strong>Download</strong> to save locally.</div>`;
     } else {
       const img = document.createElement("img");
       img.src = `data:${data.mime_type};base64,${data.data_base64}`;

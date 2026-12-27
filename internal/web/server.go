@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gk1212-cloud/docfit/internal/fileproc"
 	"github.com/gk1212-cloud/docfit/internal/imgproc"
 	"github.com/gk1212-cloud/docfit/internal/pdfproc"
 	"github.com/gk1212-cloud/docfit/internal/presets"
@@ -53,6 +54,7 @@ func NewServer(customPresets []presets.Preset) (*Server, error) {
 	s.mux.HandleFunc("/api/inspect", s.handleInspect)
 	s.mux.HandleFunc("/api/fit", s.handleFit)
 	s.mux.HandleFunc("/api/merge", s.handleMerge)
+	s.mux.HandleFunc("/api/zip", s.handleZip)
 	s.mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "offline": true})
 	})
@@ -202,7 +204,15 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"filename": header.Filename, "report": rep})
 		return
 	}
-	rep := imgproc.InspectMetadata(data)
+	if imgRep := imgproc.InspectMetadata(data); imgRep.Format != "unknown" {
+		writeJSON(w, http.StatusOK, map[string]any{"filename": header.Filename, "report": imgRep})
+		return
+	}
+	rep, err := fileproc.Inspect(header.Filename, data)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"filename": header.Filename, "report": rep})
 }
 
@@ -214,6 +224,7 @@ type fitAPIResponse struct {
 	Height     int      `json:"height,omitempty"`
 	Pages      int      `json:"pages,omitempty"`
 	DPI        int      `json:"dpi,omitempty"`
+	Entries    int      `json:"entries,omitempty"`
 	BeforeSize int      `json:"before_size"`
 	AfterSize  int      `json:"after_size"`
 	Quality    int      `json:"quality,omitempty"`
@@ -251,7 +262,45 @@ func (s *Server) handleFit(w http.ResponseWriter, r *http.Request) {
 
 	opts := parseFormOptions(r)
 	isPDFInput := bytes.HasPrefix(data, []byte("%PDF-"))
+	isImgInput := imgproc.InspectMetadata(data).Format != "unknown"
 	baseName := sanitizeFilename(header.Filename)
+
+	// Universal fallback: explicit zip/gz, Office OOXML, archives, or ANY other file type.
+	if opts.format == "zip" || opts.format == "gz" || opts.format == "gzip" || (!isPDFInput && !isImgInput) {
+		res, err := fileproc.Compress(header.Filename, data, fileproc.Options{
+			Format:        opts.format,
+			MinKB:         opts.minKB,
+			MaxKB:         opts.maxKB,
+			DPI:           opts.dpi,
+			Grayscale:     opts.grayscale,
+			StripMetadata: opts.stripMeta,
+		})
+		if err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		outName := baseName + "-fit." + res.Ext
+		if res.Ext == "gz" {
+			outName = filepath.Base(header.Filename) + ".gz"
+		}
+		writeJSON(w, http.StatusOK, fitAPIResponse{
+			Filename:   outName,
+			Format:     res.Ext,
+			MimeType:   res.MimeType,
+			Entries:    res.Entries,
+			BeforeSize: len(data),
+			AfterSize:  res.SizeBytes,
+			Quality:    res.Quality,
+			Downscaled: res.Downscaled,
+			InRange:    res.InRange,
+			Warning:    res.Warning,
+			BeforeLeak: nonNil(res.BeforeLeaks),
+			AfterLeak:  nonNil(res.AfterLeaks),
+			LeaksWiped: res.LeaksWiped,
+			DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+		})
+		return
+	}
 
 	if isPDFInput {
 		res, err := pdfproc.FitPDF(data, pdfproc.FitPDFOptions{
@@ -526,6 +575,65 @@ func (s *Server) handleMerge(w http.ResponseWriter, r *http.Request) {
 		AfterLeak:  []string{},
 		LeaksWiped: leaksBefore,
 		DataBase64: base64.StdEncoding.EncodeToString(out),
+	})
+}
+
+func (s *Server) handleZip(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "failed to read upload: "+err.Error())
+		return
+	}
+	files := r.MultipartForm.File["files"]
+	if len(files) == 0 {
+		writeError(w, http.StatusBadRequest, "upload at least one file")
+		return
+	}
+	if len(files) > fileproc.MaxArchiveEntries {
+		writeError(w, http.StatusBadRequest, "too many files")
+		return
+	}
+	opts := parseFormOptions(r)
+	names := make([]string, 0, len(files))
+	payloads := make([][]byte, 0, len(files))
+	totalIn := 0
+	for _, fh := range files {
+		f, err := fh.Open()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "open file failed")
+			return
+		}
+		b, err := io.ReadAll(f)
+		_ = f.Close()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "read file failed")
+			return
+		}
+		names = append(names, fh.Filename)
+		payloads = append(payloads, b)
+		totalIn += len(b)
+	}
+	res, err := fileproc.PackToZIP(names, payloads, fileproc.Options{MaxKB: opts.maxKB})
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, fitAPIResponse{
+		Filename:   "docfit-archive.zip",
+		Format:     res.Ext,
+		MimeType:   res.MimeType,
+		Entries:    res.Entries,
+		BeforeSize: totalIn,
+		AfterSize:  res.SizeBytes,
+		InRange:    res.InRange,
+		Warning:    res.Warning,
+		BeforeLeak: []string{},
+		AfterLeak:  []string{},
+		DataBase64: base64.StdEncoding.EncodeToString(res.Data),
 	})
 }
 

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/gk1212-cloud/docfit/internal/fileproc"
 	"github.com/gk1212-cloud/docfit/internal/imgproc"
 	"github.com/gk1212-cloud/docfit/internal/pdfproc"
 	"github.com/gk1212-cloud/docfit/internal/presets"
@@ -36,6 +37,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdFit(rest, stdout, stderr)
 	case "merge":
 		return cmdMerge(rest, stdout, stderr)
+	case "zip", "archive":
+		return cmdZip(rest, stdout, stderr)
 	case "inspect":
 		return cmdInspect(rest, stdout, stderr)
 	case "scrub":
@@ -58,21 +61,24 @@ func Run(args []string, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, `docfit %s — Zero-upload offline document & photo formatter
+	fmt.Fprintf(w, `docfit %s — Zero-upload offline universal file & document compressor
 
 Usage:
-  docfit fit <file...> [flags]      Resize, compress to exact KB/DPI, & scrub metadata
+  docfit fit <file...> [flags]      Compress ANY file (images, PDF, DOCX/PPTX/XLSX, ZIP, GZ, etc.)
   docfit merge <file...> -o out.pdf Combine images/PDFs into one metadata-free PDF
-  docfit inspect <file...> [--json] X-ray dimensions, DPI & privacy metadata leaks
-  docfit scrub <file...> [flags]    Strip EXIF/GPS/XMP/PDF metadata losslessly
+  docfit zip <file...> -o out.zip   Pack any files into a max-compression ZIP archive
+  docfit inspect <file...> [--json] X-ray dimensions, DPI, archive entries & privacy leaks
+  docfit scrub <file...> [flags]    Strip EXIF/GPS/XMP/PDF/Office metadata losslessly
   docfit presets [query] [--json]   List or search built-in India & global presets
   docfit serve [--port 8765]        Start the 100%% offline local web UI
   docfit version                    Print version
 
 Examples:
   docfit fit photo.jpg --preset ssc-photo
-  docfit fit scan.png --preset pan-doc -o pan_ready.pdf
-  docfit fit sig.jpg --preset ibps-signature --enhance-signature
+  docfit fit slides.pptx --max-kb 2000
+  docfit fit report.docx --max-kb 500
+  docfit fit data.csv --format gz
+  docfit zip notes.txt photo.jpg -o bundle.zip
   docfit merge page1.jpg page2.jpg --max-kb 300 -o application.pdf
   docfit inspect passport.jpg
   docfit serve
@@ -189,11 +195,21 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 			if !*asJSON {
 				printPDFReport(stdout, path, rep)
 			}
+		} else if imgRep := imgproc.InspectMetadata(data); imgRep.Format != "unknown" {
+			results = append(results, entry{File: path, Report: imgRep})
+			if !*asJSON {
+				printImgReport(stdout, path, imgRep)
+			}
 		} else {
-			rep := imgproc.InspectMetadata(data)
+			rep, err := fileproc.Inspect(path, data)
+			if err != nil {
+				fmt.Fprintf(stderr, "error inspecting %s: %v\n", path, err)
+				exitCode = 1
+				continue
+			}
 			results = append(results, entry{File: path, Report: rep})
 			if !*asJSON {
-				printImgReport(stdout, path, rep)
+				printFileReport(stdout, path, rep)
 			}
 		}
 	}
@@ -204,6 +220,27 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		return emitJSON(stdout, results)
 	}
 	return exitCode
+}
+
+func printFileReport(w io.Writer, path string, r fileproc.Report) {
+	fmt.Fprintf(w, "%s\n", path)
+	fmt.Fprintf(w, "  Format:      %s\n", strings.ToUpper(r.Format))
+	fmt.Fprintf(w, "  Size:        %s (%d bytes)\n", humanBytes(r.SizeBytes), r.SizeBytes)
+	if r.Entries > 0 {
+		fmt.Fprintf(w, "  Entries:     %d (%s uncompressed)\n", r.Entries, humanBytes(int(r.UncompressedBytes)))
+	}
+	if r.MediaImages > 0 {
+		fmt.Fprintf(w, "  Media imgs:  %d compressible image(s)\n", r.MediaImages)
+	}
+	if len(r.Leaks) == 0 {
+		fmt.Fprintln(w, "  Privacy:     clean (no metadata leaks detected)")
+	} else {
+		fmt.Fprintf(w, "  Privacy:     %d leak(s) found!\n", len(r.Leaks))
+		for _, l := range r.Leaks {
+			fmt.Fprintf(w, "    - %s\n", l)
+		}
+	}
+	fmt.Fprintln(w)
 }
 
 func printImgReport(w io.Writer, path string, r imgproc.MetadataReport) {
@@ -393,14 +430,25 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		isPDF := bytes.HasPrefix(inBytes, []byte("%PDF-"))
+		isImg := imgproc.InspectMetadata(inBytes).Format != "unknown"
 		outFmt := p.Format
+		if outFmt == "gzip" {
+			outFmt = "gz"
+		}
 		if outFmt == "auto" {
 			if isPDF {
 				outFmt = "pdf"
-			} else if strings.EqualFold(filepath.Ext(inPath), ".png") && p.MaxKB == 0 && p.MinKB == 0 {
-				outFmt = "png"
+			} else if isImg {
+				if strings.EqualFold(filepath.Ext(inPath), ".png") && p.MaxKB == 0 && p.MinKB == 0 {
+					outFmt = "png"
+				} else {
+					outFmt = "jpg"
+				}
 			} else {
-				outFmt = "jpg"
+				outFmt = string(fileproc.DetectKind(inPath, inBytes))
+				if outFmt == "file" {
+					outFmt = "zip"
+				}
 			}
 		}
 		if outFmt == "jpeg" {
@@ -415,7 +463,30 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 			DPI:        p.DPI,
 		}
 
-		if isPDF {
+		if outFmt == "zip" || outFmt == "gz" || (!isPDF && !isImg) {
+			res, err := fileproc.Compress(inPath, inBytes, fileproc.Options{
+				Format:        p.Format,
+				MinKB:         p.MinKB,
+				MaxKB:         p.MaxKB,
+				DPI:           p.DPI,
+				Grayscale:     p.Grayscale,
+				StripMetadata: p.StripMetadata,
+			})
+			if err != nil {
+				fmt.Fprintf(stderr, "error processing %s: %v\n", inPath, err)
+				exitCode = 1
+				continue
+			}
+			outBytes = res.Data
+			s.Format = res.Ext
+			s.AfterSize = res.SizeBytes
+			s.Pages = res.Entries
+			s.Quality = res.Quality
+			s.LeaksWiped = res.LeaksWiped
+			s.Downscaled = res.Downscaled
+			s.InRange = res.InRange
+			s.Warning = res.Warning
+		} else if isPDF {
 			res, err := pdfproc.FitPDF(inBytes, pdfproc.FitPDFOptions{
 				MinKB:         p.MinKB,
 				MaxKB:         p.MaxKB,
@@ -527,9 +598,12 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 				status = "WARN"
 			}
 			detail := ""
-			if s.Format == "pdf" {
+			switch s.Format {
+			case "pdf":
 				detail = fmt.Sprintf("%d pg", s.Pages)
-			} else {
+			case "docx", "pptx", "xlsx", "zip", "gz":
+				detail = fmt.Sprintf("%d entry/entries", s.Pages)
+			default:
 				detail = fmt.Sprintf("%dx%d @ %d DPI", s.Width, s.Height, s.DPI)
 			}
 			if s.Quality > 0 {
@@ -789,6 +863,56 @@ func cmdMerge(args []string, stdout, stderr io.Writer) int {
 		status, len(files), *outPath, pages, humanBytes(totalIn), humanBytes(len(out)))
 	if warning != "" {
 		fmt.Fprintf(stdout, "     warning: %s\n", warning)
+	}
+	return exitCode
+}
+
+func cmdZip(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("zip", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	outPath := fs.String("o", "archive.zip", "output ZIP archive path")
+	maxKB := fs.Int("max-kb", 0, "optional target max size in KB")
+	args = moveFlagsFirst(args, map[string]bool{})
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	files := fs.Args()
+	if len(files) == 0 {
+		fmt.Fprintln(stderr, "usage: docfit zip <file...> -o archive.zip [--max-kb 500]")
+		return 1
+	}
+	names := make([]string, 0, len(files))
+	payloads := make([][]byte, 0, len(files))
+	totalIn := 0
+	for _, p := range files {
+		b, err := readFileSafe(p)
+		if err != nil {
+			fmt.Fprintf(stderr, "error reading %s: %v\n", p, err)
+			return 1
+		}
+		names = append(names, filepath.Base(p))
+		payloads = append(payloads, b)
+		totalIn += len(b)
+	}
+	res, err := fileproc.PackToZIP(names, payloads, fileproc.Options{MaxKB: *maxKB})
+	if err != nil {
+		fmt.Fprintf(stderr, "error creating ZIP: %v\n", err)
+		return 1
+	}
+	if err := os.WriteFile(*outPath, res.Data, 0o600); err != nil {
+		fmt.Fprintf(stderr, "error writing %s: %v\n", *outPath, err)
+		return 1
+	}
+	status := "OK"
+	exitCode := 0
+	if !res.InRange {
+		status = "WARN"
+		exitCode = 2
+	}
+	fmt.Fprintf(stdout, "[%s] archived %d file(s) -> %s  (%s -> %s | Deflate max)\n",
+		status, res.Entries, *outPath, humanBytes(totalIn), humanBytes(res.SizeBytes))
+	if res.Warning != "" {
+		fmt.Fprintf(stdout, "     warning: %s\n", res.Warning)
 	}
 	return exitCode
 }
