@@ -22,43 +22,46 @@ import (
 )
 
 type wasmOptions struct {
-	Format           string `json:"format"`
-	Width            int    `json:"width"`
-	Height           int    `json:"height"`
-	MaxWidth         int    `json:"max_width"`
-	MaxHeight        int    `json:"max_height"`
-	MinKB            int    `json:"min_kb"`
-	MaxKB            int    `json:"max_kb"`
-	DPI              int    `json:"dpi"`
-	FitMode          string `json:"fit_mode"`
-	PageSize         string `json:"page_size"`
-	Grayscale        bool   `json:"grayscale"`
-	EnhanceSignature bool   `json:"enhance_signature"`
-	StripMetadata    bool   `json:"strip_metadata"`
-	AllowDownscale   bool   `json:"allow_downscale"`
+	Format           string  `json:"format"`
+	Width            int     `json:"width"`
+	Height           int     `json:"height"`
+	MaxWidth         int     `json:"max_width"`
+	MaxHeight        int     `json:"max_height"`
+	MinKB            float64 `json:"min_kb"`
+	MaxKB            float64 `json:"max_kb"`
+	TargetKB         float64 `json:"target_kb"`
+	DPI              int     `json:"dpi"`
+	FitMode          string  `json:"fit_mode"`
+	PageSize         string  `json:"page_size"`
+	Grayscale        bool    `json:"grayscale"`
+	EnhanceSignature bool    `json:"enhance_signature"`
+	StripMetadata    bool    `json:"strip_metadata"`
+	AllowDownscale   bool    `json:"allow_downscale"`
 }
 
 type apiResponse struct {
-	Error      string   `json:"error,omitempty"`
-	Filename   string   `json:"filename,omitempty"`
-	Format     string   `json:"format,omitempty"`
-	MimeType   string   `json:"mime_type,omitempty"`
-	Width      int      `json:"width,omitempty"`
-	Height     int      `json:"height,omitempty"`
-	Pages      int      `json:"pages,omitempty"`
-	DPI        int      `json:"dpi,omitempty"`
-	Entries    int      `json:"entries,omitempty"`
-	BeforeSize int      `json:"before_size,omitempty"`
-	AfterSize  int      `json:"after_size,omitempty"`
-	Quality    int      `json:"quality,omitempty"`
-	Padded     bool     `json:"padded,omitempty"`
-	Downscaled bool     `json:"downscaled,omitempty"`
-	InRange    bool     `json:"in_range"`
-	Warning    string   `json:"warning,omitempty"`
-	BeforeLeak []string `json:"before_leaks,omitempty"`
-	AfterLeak  []string `json:"after_leaks,omitempty"`
-	LeaksWiped int      `json:"leaks_wiped"`
-	DataBase64 string   `json:"data_base64,omitempty"`
+	Error              string   `json:"error,omitempty"`
+	Filename           string   `json:"filename,omitempty"`
+	Format             string   `json:"format,omitempty"`
+	MimeType           string   `json:"mime_type,omitempty"`
+	Width              int      `json:"width,omitempty"`
+	Height             int      `json:"height,omitempty"`
+	Pages              int      `json:"pages,omitempty"`
+	DPI                int      `json:"dpi,omitempty"`
+	Entries            int      `json:"entries,omitempty"`
+	BeforeSize         int      `json:"before_size,omitempty"`
+	AfterSize          int      `json:"after_size,omitempty"`
+	Quality            int      `json:"quality,omitempty"`
+	Padded             bool     `json:"padded,omitempty"`
+	Downscaled         bool     `json:"downscaled,omitempty"`
+	ExactMatch         bool     `json:"exact_match,omitempty"`
+	MinAchievableBytes int      `json:"min_achievable_bytes,omitempty"`
+	InRange            bool     `json:"in_range"`
+	Warning            string   `json:"warning,omitempty"`
+	BeforeLeak         []string `json:"before_leaks,omitempty"`
+	AfterLeak          []string `json:"after_leaks,omitempty"`
+	LeaksWiped         int      `json:"leaks_wiped"`
+	DataBase64         string   `json:"data_base64,omitempty"`
 }
 
 func main() {
@@ -96,16 +99,27 @@ func handleFit(_ js.Value, args []js.Value) any {
 	if opts.Format == "" {
 		opts.Format = "auto"
 	}
+	minBytes := int(opts.MinKB*1024 + 0.5)
+	maxBytes := int(opts.MaxKB*1024 + 0.5)
+	targetBytes := int(opts.TargetKB*1024 + 0.5)
+	if targetBytes > 0 {
+		minBytes = targetBytes
+		maxBytes = targetBytes
+	}
 	baseName := sanitizeFilename(filename)
 	isPDF := bytes.HasPrefix(data, []byte("%PDF-"))
 	isImg := imgproc.InspectMetadata(data).Format != "unknown"
 	fmtLower := strings.ToLower(opts.Format)
 
 	if fmtLower == "zip" || fmtLower == "gz" || fmtLower == "gzip" || (!isPDF && !isImg) {
+		maxKBInt := int(opts.MaxKB + 0.5)
+		if targetBytes > 0 {
+			maxKBInt = (targetBytes + 1023) / 1024
+		}
 		res, err := fileproc.Compress(filename, data, fileproc.Options{
 			Format:        fmtLower,
-			MinKB:         opts.MinKB,
-			MaxKB:         opts.MaxKB,
+			MinKB:         int(opts.MinKB + 0.5),
+			MaxKB:         maxKBInt,
 			DPI:           opts.DPI,
 			Grayscale:     opts.Grayscale,
 			StripMetadata: opts.StripMetadata,
@@ -137,8 +151,9 @@ func handleFit(_ js.Value, args []js.Value) any {
 
 	if isPDF {
 		res, err := pdfproc.FitPDF(data, pdfproc.FitPDFOptions{
-			MinKB:         opts.MinKB,
-			MaxKB:         opts.MaxKB,
+			MinBytes:      minBytes,
+			MaxBytes:      maxBytes,
+			TargetBytes:   targetBytes,
 			DPI:           opts.DPI,
 			Grayscale:     opts.Grayscale,
 			StripMetadata: opts.StripMetadata,
@@ -147,22 +162,24 @@ func handleFit(_ js.Value, args []js.Value) any {
 			return errJSON(err.Error())
 		}
 		return marshal(apiResponse{
-			Filename:   baseName + "-fit.pdf",
-			Format:     "pdf",
-			MimeType:   "application/pdf",
-			Pages:      res.AfterMeta.Pages,
-			DPI:        opts.DPI,
-			BeforeSize: len(data),
-			AfterSize:  res.SizeBytes,
-			Quality:    res.Quality,
-			Padded:     res.Padded,
-			Downscaled: res.Downscaled,
-			InRange:    res.InRange,
-			Warning:    res.Warning,
-			BeforeLeak: nonNil(res.BeforeMeta.Leaks),
-			AfterLeak:  nonNil(res.AfterMeta.Leaks),
-			LeaksWiped: res.LeaksWiped,
-			DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+			Filename:           baseName + "-fit.pdf",
+			Format:             "pdf",
+			MimeType:           "application/pdf",
+			Pages:              res.AfterMeta.Pages,
+			DPI:                opts.DPI,
+			BeforeSize:         len(data),
+			AfterSize:          res.SizeBytes,
+			Quality:            res.Quality,
+			Padded:             res.Padded,
+			Downscaled:         res.Downscaled,
+			ExactMatch:         res.ExactMatch,
+			MinAchievableBytes: res.MinAchievableBytes,
+			InRange:            res.InRange,
+			Warning:            res.Warning,
+			BeforeLeak:         nonNil(res.BeforeMeta.Leaks),
+			AfterLeak:          nonNil(res.AfterMeta.Leaks),
+			LeaksWiped:         res.LeaksWiped,
+			DataBase64:         base64.StdEncoding.EncodeToString(res.Data),
 		})
 	}
 
@@ -174,8 +191,9 @@ func handleFit(_ js.Value, args []js.Value) any {
 		res, err := pdfproc.BuildFromImages([]image.Image{img}, pdfproc.PageOptions{
 			PageSize:         opts.PageSize,
 			DPI:              opts.DPI,
-			MinKB:            opts.MinKB,
-			MaxKB:            opts.MaxKB,
+			MinBytes:         minBytes,
+			MaxBytes:         maxBytes,
+			TargetBytes:      targetBytes,
 			Grayscale:        opts.Grayscale,
 			EnhanceSignature: opts.EnhanceSignature,
 			StripMetadata:    opts.StripMetadata,
@@ -184,22 +202,24 @@ func handleFit(_ js.Value, args []js.Value) any {
 			return errJSON(err.Error())
 		}
 		return marshal(apiResponse{
-			Filename:   baseName + "-fit.pdf",
-			Format:     "pdf",
-			MimeType:   "application/pdf",
-			Pages:      res.Pages,
-			DPI:        res.DPI,
-			BeforeSize: len(data),
-			AfterSize:  res.SizeBytes,
-			Quality:    res.Quality,
-			Padded:     res.Padded,
-			Downscaled: res.Downscaled,
-			InRange:    res.InRange,
-			Warning:    res.Warning,
-			BeforeLeak: nonNil(beforeMeta.Leaks),
-			AfterLeak:  []string{},
-			LeaksWiped: len(beforeMeta.Leaks),
-			DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+			Filename:           baseName + "-fit.pdf",
+			Format:             "pdf",
+			MimeType:           "application/pdf",
+			Pages:              res.Pages,
+			DPI:                res.DPI,
+			BeforeSize:         len(data),
+			AfterSize:          res.SizeBytes,
+			Quality:            res.Quality,
+			Padded:             res.Padded,
+			Downscaled:         res.Downscaled,
+			ExactMatch:         res.ExactMatch,
+			MinAchievableBytes: res.MinAchievableBytes,
+			InRange:            res.InRange,
+			Warning:            res.Warning,
+			BeforeLeak:         nonNil(beforeMeta.Leaks),
+			AfterLeak:          []string{},
+			LeaksWiped:         len(beforeMeta.Leaks),
+			DataBase64:         base64.StdEncoding.EncodeToString(res.Data),
 		})
 	}
 
@@ -209,8 +229,9 @@ func handleFit(_ js.Value, args []js.Value) any {
 		Height:           opts.Height,
 		MaxWidth:         opts.MaxWidth,
 		MaxHeight:        opts.MaxHeight,
-		MinKB:            opts.MinKB,
-		MaxKB:            opts.MaxKB,
+		MinBytes:         minBytes,
+		MaxBytes:         maxBytes,
+		TargetBytes:      targetBytes,
 		DPI:              opts.DPI,
 		FitMode:          opts.FitMode,
 		Grayscale:        opts.Grayscale,
@@ -228,23 +249,25 @@ func handleFit(_ js.Value, args []js.Value) any {
 		ext = "png"
 	}
 	return marshal(apiResponse{
-		Filename:   baseName + "-fit." + ext,
-		Format:     res.Format,
-		MimeType:   mime,
-		Width:      res.Width,
-		Height:     res.Height,
-		DPI:        res.DPI,
-		BeforeSize: len(data),
-		AfterSize:  res.SizeBytes,
-		Quality:    res.Quality,
-		Padded:     res.Padded,
-		Downscaled: res.Downscaled,
-		InRange:    res.InRange,
-		Warning:    res.Warning,
-		BeforeLeak: nonNil(res.BeforeMeta.Leaks),
-		AfterLeak:  nonNil(res.AfterMeta.Leaks),
-		LeaksWiped: res.LeaksWiped,
-		DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+		Filename:           baseName + "-fit." + ext,
+		Format:             res.Format,
+		MimeType:           mime,
+		Width:              res.Width,
+		Height:             res.Height,
+		DPI:                res.DPI,
+		BeforeSize:         len(data),
+		AfterSize:          res.SizeBytes,
+		Quality:            res.Quality,
+		Padded:             res.Padded,
+		Downscaled:         res.Downscaled,
+		ExactMatch:         res.ExactMatch,
+		MinAchievableBytes: res.MinAchievableBytes,
+		InRange:            res.InRange,
+		Warning:            res.Warning,
+		BeforeLeak:         nonNil(res.BeforeMeta.Leaks),
+		AfterLeak:          nonNil(res.AfterMeta.Leaks),
+		LeaksWiped:         res.LeaksWiped,
+		DataBase64:         base64.StdEncoding.EncodeToString(res.Data),
 	})
 }
 
@@ -300,6 +323,9 @@ func handleMerge(_ js.Value, args []js.Value) any {
 	inRange := true
 	var warning string
 
+	mergeMinB := int(opts.MinKB*1024 + 0.5)
+	mergeMaxB := int(opts.MaxKB*1024 + 0.5)
+	mergeTargetB := int(opts.TargetKB*1024 + 0.5)
 	if allImg {
 		imgs := make([]image.Image, 0, len(raws))
 		for i, b := range raws {
@@ -312,8 +338,9 @@ func handleMerge(_ js.Value, args []js.Value) any {
 		res, err := pdfproc.BuildFromImages(imgs, pdfproc.PageOptions{
 			PageSize:         opts.PageSize,
 			DPI:              opts.DPI,
-			MinKB:            opts.MinKB,
-			MaxKB:            opts.MaxKB,
+			MinBytes:         mergeMinB,
+			MaxBytes:         mergeMaxB,
+			TargetBytes:      mergeTargetB,
 			Grayscale:        opts.Grayscale,
 			EnhanceSignature: opts.EnhanceSignature,
 			StripMetadata:    true,
@@ -354,10 +381,11 @@ func handleMerge(_ js.Value, args []js.Value) any {
 		if err != nil {
 			return errJSON(err.Error())
 		}
-		if opts.MaxKB > 0 || opts.MinKB > 0 {
+		if mergeMaxB > 0 || mergeMinB > 0 || mergeTargetB > 0 {
 			res, err := pdfproc.FitPDF(out, pdfproc.FitPDFOptions{
-				MinKB:         opts.MinKB,
-				MaxKB:         opts.MaxKB,
+				MinBytes:      mergeMinB,
+				MaxBytes:      mergeMaxB,
+				TargetBytes:   mergeTargetB,
 				DPI:           opts.DPI,
 				Grayscale:     opts.Grayscale,
 				StripMetadata: true,
@@ -413,7 +441,7 @@ func handleZip(_ js.Value, args []js.Value) any {
 		payloads = append(payloads, b)
 		totalIn += len(b)
 	}
-	res, err := fileproc.PackToZIP(names, payloads, fileproc.Options{MaxKB: opts.MaxKB})
+	res, err := fileproc.PackToZIP(names, payloads, fileproc.Options{MaxKB: int(opts.MaxKB + 0.5)})
 	if err != nil {
 		return errJSON(err.Error())
 	}

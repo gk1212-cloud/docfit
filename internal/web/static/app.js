@@ -124,6 +124,7 @@
     $("optFormat").value = p.format || "auto";
     $("optMinKB").value = p.min_kb || "";
     $("optMaxKB").value = p.max_kb || "";
+    $("optTargetKB").value = "";
     $("optWidth").value = p.width || p.max_width || "";
     $("optHeight").value = p.height || p.max_height || "";
     $("optDPI").value = p.dpi || 200;
@@ -165,8 +166,9 @@
   function collectOptions() {
     const opts = {
       format: $("optFormat").value || "auto",
-      min_kb: parseInt($("optMinKB").value, 10) || 0,
-      max_kb: parseInt($("optMaxKB").value, 10) || 0,
+      min_kb: parseFloat($("optMinKB").value) || 0,
+      max_kb: parseFloat($("optMaxKB").value) || 0,
+      target_kb: parseFloat($("optTargetKB").value) || 0,
       width: 0,
       height: 0,
       max_width: 0,
@@ -195,6 +197,7 @@
     fd.append("format", opts.format);
     if (opts.min_kb) fd.append("min_kb", String(opts.min_kb));
     if (opts.max_kb) fd.append("max_kb", String(opts.max_kb));
+    if (opts.target_kb) fd.append("target_kb", String(opts.target_kb));
     if (opts.max_width) fd.append("max_width", String(opts.max_width));
     if (opts.max_height) fd.append("max_height", String(opts.max_height));
     if (opts.width) fd.append("width", String(opts.width));
@@ -308,10 +311,10 @@
     const badge = $("resultBadge");
     if (data.in_range) {
       badge.className = "badge ok";
-      badge.textContent = data.padded ? "In Range (padded)" : "In Range";
+      badge.textContent = data.exact_match ? "Exact Match" : (data.padded ? "In Range (padded)" : "In Range");
     } else {
       badge.className = "badge warn";
-      badge.textContent = "Check Warning";
+      badge.textContent = data.min_achievable_bytes ? `Format Floor (~${data.min_achievable_bytes} B)` : "Check Warning";
     }
     if (data.warning) showStatus(data.warning, "warn");
 

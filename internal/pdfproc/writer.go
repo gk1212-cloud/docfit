@@ -19,6 +19,9 @@ type PageOptions struct {
 	DPI              int
 	MinKB            int
 	MaxKB            int
+	MinBytes         int // exact byte minimum (overrides MinKB if > 0)
+	MaxBytes         int // exact byte maximum (overrides MaxKB if > 0)
+	TargetBytes      int // exact byte target (1-byte precision when physically achievable)
 	Grayscale        bool
 	EnhanceSignature bool
 	StripMetadata    bool
@@ -27,15 +30,17 @@ type PageOptions struct {
 
 // BuildResult summarizes the generated PDF.
 type BuildResult struct {
-	Data       []byte `json:"-"`
-	Pages      int    `json:"pages"`
-	SizeBytes  int    `json:"size_bytes"`
-	Quality    int    `json:"quality,omitempty"`
-	DPI        int    `json:"dpi"`
-	Downscaled bool   `json:"downscaled,omitempty"`
-	Padded     bool   `json:"padded,omitempty"`
-	InRange    bool   `json:"in_range"`
-	Warning    string `json:"warning,omitempty"`
+	Data               []byte `json:"-"`
+	Pages              int    `json:"pages"`
+	SizeBytes          int    `json:"size_bytes"`
+	Quality            int    `json:"quality,omitempty"`
+	DPI                int    `json:"dpi"`
+	Downscaled         bool   `json:"downscaled,omitempty"`
+	Padded             bool   `json:"padded,omitempty"`
+	ExactMatch         bool   `json:"exact_match,omitempty"`
+	MinAchievableBytes int    `json:"min_achievable_bytes,omitempty"`
+	InRange            bool   `json:"in_range"`
+	Warning            string `json:"warning,omitempty"`
 }
 
 const (
@@ -58,7 +63,7 @@ type pdfImage struct {
 }
 
 // BuildFromImages creates a spec-compliant PDF 1.4 containing one page per image,
-// solving joint JPEG quality + optional downscale to hit exact [MinKB, MaxKB].
+// solving joint JPEG quality + optional downscale to hit exact [MinBytes, MaxBytes] / TargetBytes.
 func BuildFromImages(images []image.Image, opts PageOptions) (BuildResult, error) {
 	if len(images) == 0 {
 		return BuildResult{}, fmt.Errorf("at least one image is required")
@@ -90,8 +95,6 @@ func BuildFromImages(images []image.Image, opts PageOptions) (BuildResult, error
 		if opts.Grayscale {
 			work = imgproc.ToGrayscale(work)
 		}
-		// Cap maximum raster resolution to match target DPI on chosen page size
-		// so huge 12MP phone photos don't waste memory or force ultra-low JPEG quality.
 		maxW, maxH := pageMaxPixels(pageSize, dpi, margin, work.Bounds().Dx(), work.Bounds().Dy())
 		if maxW > 0 && maxH > 0 {
 			work = imgproc.FitImage(work, maxW, maxH, "contain")
@@ -99,22 +102,25 @@ func BuildFromImages(images []image.Image, opts PageOptions) (BuildResult, error
 		bases[i] = work
 	}
 
-	prepareScaled := func(scale float64) []*image.NRGBA {
+	prepareScaled := func(scale float64, forceGray bool) []*image.NRGBA {
 		scaled := make([]*image.NRGBA, len(bases))
 		for i, base := range bases {
-			if scale >= 0.999 {
-				scaled[i] = base
-				continue
+			cur := base
+			if scale < 0.999 {
+				nw := int(math.Round(float64(base.Bounds().Dx()) * scale))
+				nh := int(math.Round(float64(base.Bounds().Dy()) * scale))
+				if nw < 1 {
+					nw = 1
+				}
+				if nh < 1 {
+					nh = 1
+				}
+				cur = imgproc.Resize(base, nw, nh)
 			}
-			nw := int(math.Round(float64(base.Bounds().Dx()) * scale))
-			nh := int(math.Round(float64(base.Bounds().Dy()) * scale))
-			if nw < 100 {
-				nw = 100
+			if forceGray && !opts.Grayscale {
+				cur = imgproc.ToGrayscale(cur)
 			}
-			if nh < 100 {
-				nh = 100
-			}
-			scaled[i] = imgproc.Resize(base, nw, nh)
+			scaled[i] = cur
 		}
 		return scaled
 	}
@@ -143,8 +149,19 @@ func BuildFromImages(images []image.Image, opts PageOptions) (BuildResult, error
 		return assembleImagePDF(items), nil
 	}
 
-	minBytes := opts.MinKB * 1024
-	maxBytes := opts.MaxKB * 1024
+	minBytes := opts.MinBytes
+	if minBytes <= 0 && opts.MinKB > 0 {
+		minBytes = opts.MinKB * 1024
+	}
+	maxBytes := opts.MaxBytes
+	if maxBytes <= 0 && opts.MaxKB > 0 {
+		maxBytes = opts.MaxKB * 1024
+	}
+	if opts.TargetBytes > 0 {
+		minBytes = opts.TargetBytes
+		maxBytes = opts.TargetBytes
+	}
+
 	res := BuildResult{
 		Pages:   len(bases),
 		DPI:     dpi,
@@ -156,7 +173,7 @@ func BuildFromImages(images []image.Image, opts PageOptions) (BuildResult, error
 		if minBytes > 0 {
 			q = 100
 		}
-		data, err := encodeAll(prepareScaled(1.0), q)
+		data, err := encodeAll(prepareScaled(1.0, false), q)
 		if err != nil {
 			return BuildResult{}, err
 		}
@@ -167,33 +184,54 @@ func BuildFromImages(images []image.Image, opts PageOptions) (BuildResult, error
 		res.Data = data
 		res.Quality = q
 		res.SizeBytes = len(data)
+		if opts.TargetBytes > 0 && res.SizeBytes == opts.TargetBytes {
+			res.ExactMatch = true
+		}
 		return res, nil
 	}
 
-	// Search scale tiers (1.0 first, then gradual downscale if needed to stay legible).
-	scales := []float64{1.0, 0.85, 0.72, 0.60, 0.48, 0.38, 0.30, 0.24}
+	// Search quality & scale tiers progressively down to the physical PDF floor.
+	scales := []float64{1.0, 0.85, 0.72, 0.60, 0.48, 0.38, 0.30, 0.22, 0.15, 0.10, 0.06, 0.03, 0.01}
 	var bestData []byte
 	bestQ := qMin
 	bestScale := 1.0
 	found := false
 
 	for _, sc := range scales {
-		scaled := prepareScaled(sc)
-		// Quick check at qMin to see if this scale can even fit maxBytes.
-		minTry, err := encodeAll(scaled, qMin)
+		qFloor := qMin
+		if sc < 0.999 || maxBytes < 10*1024 {
+			qFloor = 1
+		}
+		scaled := prepareScaled(sc, false)
+		minTry, err := encodeAll(scaled, qFloor)
 		if err != nil {
 			return BuildResult{}, err
 		}
 		if len(minTry) > maxBytes {
-			bestData = minTry
-			bestQ = qMin
-			bestScale = sc
-			continue
+			// Also try grayscale at this scale when budget is ultra-tight.
+			if maxBytes < 15*1024 {
+				gScaled := prepareScaled(sc, true)
+				if gTry, gErr := encodeAll(gScaled, 1); gErr == nil && len(gTry) <= maxBytes {
+					scaled = gScaled
+					minTry = gTry
+				} else {
+					if bestData == nil || len(gTry) < len(bestData) {
+						bestData = gTry
+						bestQ = 1
+						bestScale = sc
+					}
+					continue
+				}
+			} else {
+				bestData = minTry
+				bestQ = qFloor
+				bestScale = sc
+				continue
+			}
 		}
-		// Binary search highest quality in [qMin, 96] fitting maxBytes.
-		lo, hi := qMin, 96
+		lo, hi := qFloor, 96
 		bestData = minTry
-		bestQ = qMin
+		bestQ = qFloor
 		bestScale = sc
 		found = true
 		for lo <= hi {
@@ -222,9 +260,17 @@ func BuildFromImages(images []image.Image, opts PageOptions) (BuildResult, error
 	res.Quality = bestQ
 	res.SizeBytes = len(bestData)
 	res.Downscaled = bestScale < 0.999
+	if opts.TargetBytes > 0 && res.SizeBytes == opts.TargetBytes {
+		res.ExactMatch = true
+	}
 	if !found || (maxBytes > 0 && len(bestData) > maxBytes) {
 		res.InRange = false
-		res.Warning = fmt.Sprintf("PDF is %d B (target max %d B); try fewer pages or lower DPI", len(bestData), maxBytes)
+		res.MinAchievableBytes = len(bestData)
+		if maxBytes < 1100 {
+			res.Warning = fmt.Sprintf("physical PDF header + image minimum is ~%d B; requested %d B (%.2f KB) is mathematically impossible for any valid PDF — smallest valid PDF produced", len(bestData), maxBytes, float64(maxBytes)/1024.0)
+		} else {
+			res.Warning = fmt.Sprintf("PDF is %d B (target max %d B); smallest achievable valid PDF produced", len(bestData), maxBytes)
+		}
 	}
 	if minBytes > 0 && len(bestData) < minBytes {
 		res.InRange = false
@@ -354,8 +400,9 @@ func assembleImagePDF(items []pdfImage) []byte {
 	return buf.Bytes()
 }
 
-// padPDFToMinBytes inserts a harmless PDF comment line before %%EOF so strict
-// portals requiring a minimum KB threshold accept clean minimalist scans.
+// padPDFToMinBytes inserts harmless PDF comment lines before %%EOF (and a
+// single trailing newline/space when needed == 1) so the file hits minBytes
+// to the exact single byte.
 func padPDFToMinBytes(data []byte, minBytes int) []byte {
 	if len(data) >= minBytes {
 		return data
@@ -366,22 +413,22 @@ func padPDFToMinBytes(data []byte, minBytes int) []byte {
 	}
 	needed := minBytes - len(data)
 	var pad bytes.Buffer
-	for needed > 0 {
+	for needed >= 2 {
 		chunk := needed - 2 // '%' + '\n'
 		if chunk > 120 {
 			chunk = 120
-		}
-		if chunk < 0 {
-			chunk = 0
 		}
 		pad.WriteByte('%')
 		pad.Write(bytes.Repeat([]byte{' '}, chunk))
 		pad.WriteByte('\n')
 		needed -= chunk + 2
 	}
-	out := make([]byte, 0, len(data)+pad.Len())
+	out := make([]byte, 0, len(data)+pad.Len()+needed)
 	out = append(out, data[:idx]...)
 	out = append(out, pad.Bytes()...)
 	out = append(out, data[idx:]...)
+	if needed == 1 {
+		out = append(out, ' ')
+	}
 	return out
 }

@@ -73,10 +73,13 @@
             </select>
           </label>
           <label>Min KB
-            <input id="optMinKB" type="number" min="0" placeholder="e.g. 20" />
+            <input id="optMinKB" type="number" min="0" step="any" placeholder="e.g. 20" />
           </label>
           <label>Max KB
-            <input id="optMaxKB" type="number" min="0" placeholder="e.g. 50" />
+            <input id="optMaxKB" type="number" min="0" step="any" placeholder="e.g. 50" />
+          </label>
+          <label>Exact KB
+            <input id="optTargetKB" type="number" min="0" step="any" placeholder="e.g. 42.5" title="Hit exact byte size (highest quality <= target, then 1-byte exact pad)" />
           </label>
           <label>Width (px)
             <input id="optWidth" type="number" min="0" placeholder="auto" />

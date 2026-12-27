@@ -300,8 +300,10 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 	height := fs.Int("height", -1, "target height in pixels")
 	maxWidth := fs.Int("max-width", -1, "max width in pixels (contain)")
 	maxHeight := fs.Int("max-height", -1, "max height in pixels (contain)")
-	minKB := fs.Int("min-kb", -1, "minimum file size in KB")
-	maxKB := fs.Int("max-kb", -1, "maximum file size in KB")
+	minKB := fs.Float64("min-kb", -1, "minimum file size in KB (decimals allowed, e.g. 12.5)")
+	maxKB := fs.Float64("max-kb", -1, "maximum file size in KB (decimals allowed, e.g. 0.5 or 49.5)")
+	targetKB := fs.Float64("target-kb", 0, "exact target file size in KB (decimals allowed, e.g. 42.5)")
+	targetBytesFlag := fs.Int("target-bytes", 0, "exact target file size in bytes")
 	dpi := fs.Int("dpi", -1, "DPI metadata header (e.g. 200 or 300)")
 	fitMode := fs.String("mode", "", "fit mode: cover, pad, contain, stretch")
 	pageSize := fs.String("page", "", "PDF page size: a4, letter, fit")
@@ -373,11 +375,31 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 	if *maxHeight >= 0 {
 		p.MaxHeight = *maxHeight
 	}
+	minBytes := p.MinKB * 1024
+	maxBytes := p.MaxKB * 1024
 	if *minKB >= 0 {
-		p.MinKB = *minKB
+		minBytes = int(*minKB*1024 + 0.5)
 	}
 	if *maxKB >= 0 {
-		p.MaxKB = *maxKB
+		maxBytes = int(*maxKB*1024 + 0.5)
+	}
+	exactBytes := *targetBytesFlag
+	if exactBytes <= 0 && *targetKB > 0 {
+		exactBytes = int(*targetKB*1024 + 0.5)
+	}
+	if exactBytes > 0 {
+		minBytes = exactBytes
+		maxBytes = exactBytes
+	}
+	// Preserve integer KB fields for existing fileproc fallback.
+	if *minKB >= 0 {
+		p.MinKB = int(*minKB + 0.5)
+	}
+	if *maxKB >= 0 {
+		p.MaxKB = int(*maxKB + 0.5)
+	}
+	if exactBytes > 0 {
+		p.MaxKB = (exactBytes + 1023) / 1024
 	}
 	if *dpi >= 0 {
 		p.DPI = *dpi
@@ -415,6 +437,7 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 		LeaksWiped int    `json:"leaks_wiped"`
 		Padded     bool   `json:"padded,omitempty"`
 		Downscaled bool   `json:"downscaled,omitempty"`
+		ExactMatch bool   `json:"exact_match,omitempty"`
 		InRange    bool   `json:"in_range"`
 		Warning    string `json:"warning,omitempty"`
 	}
@@ -439,7 +462,7 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 			if isPDF {
 				outFmt = "pdf"
 			} else if isImg {
-				if strings.EqualFold(filepath.Ext(inPath), ".png") && p.MaxKB == 0 && p.MinKB == 0 {
+				if strings.EqualFold(filepath.Ext(inPath), ".png") && maxBytes == 0 && minBytes == 0 {
 					outFmt = "png"
 				} else {
 					outFmt = "jpg"
@@ -488,8 +511,9 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 			s.Warning = res.Warning
 		} else if isPDF {
 			res, err := pdfproc.FitPDF(inBytes, pdfproc.FitPDFOptions{
-				MinKB:         p.MinKB,
-				MaxKB:         p.MaxKB,
+				MinBytes:      minBytes,
+				MaxBytes:      maxBytes,
+				TargetBytes:   exactBytes,
 				DPI:           p.DPI,
 				Grayscale:     p.Grayscale,
 				StripMetadata: p.StripMetadata,
@@ -507,6 +531,7 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 			s.LeaksWiped = res.LeaksWiped
 			s.Padded = res.Padded
 			s.Downscaled = res.Downscaled
+			s.ExactMatch = res.ExactMatch
 			s.InRange = res.InRange
 			s.Warning = res.Warning
 		} else if outFmt == "pdf" {
@@ -519,8 +544,9 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 			res, err := pdfproc.BuildFromImages([]image.Image{img}, pdfproc.PageOptions{
 				PageSize:         p.PageSize,
 				DPI:              p.DPI,
-				MinKB:            p.MinKB,
-				MaxKB:            p.MaxKB,
+				MinBytes:         minBytes,
+				MaxBytes:         maxBytes,
+				TargetBytes:      exactBytes,
 				Grayscale:        p.Grayscale,
 				EnhanceSignature: p.EnhanceSignature,
 				StripMetadata:    p.StripMetadata,
@@ -538,6 +564,7 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 			s.LeaksWiped = len(meta.Leaks)
 			s.Padded = res.Padded
 			s.Downscaled = res.Downscaled
+			s.ExactMatch = res.ExactMatch
 			s.InRange = res.InRange
 			s.Warning = res.Warning
 		} else {
@@ -547,8 +574,9 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 				Height:           p.Height,
 				MaxWidth:         p.MaxWidth,
 				MaxHeight:        p.MaxHeight,
-				MinKB:            p.MinKB,
-				MaxKB:            p.MaxKB,
+				MinBytes:         minBytes,
+				MaxBytes:         maxBytes,
+				TargetBytes:      exactBytes,
 				DPI:              p.DPI,
 				FitMode:          p.FitMode,
 				Grayscale:        p.Grayscale,
@@ -571,6 +599,7 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 			s.LeaksWiped = res.LeaksWiped
 			s.Padded = res.Padded
 			s.Downscaled = res.Downscaled
+			s.ExactMatch = res.ExactMatch
 			s.InRange = res.InRange
 			s.Warning = res.Warning
 		}
@@ -609,7 +638,9 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 			if s.Quality > 0 {
 				detail += fmt.Sprintf(", q=%d", s.Quality)
 			}
-			if s.Padded {
+			if s.ExactMatch {
+				detail += ", exact"
+			} else if s.Padded {
 				detail += ", padded"
 			}
 			if s.Downscaled {

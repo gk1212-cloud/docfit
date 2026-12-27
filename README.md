@@ -238,6 +238,7 @@ make release  # Linux/macOS/Windows static binaries in dist/
 
 ## Limitations & Roadmap
 
+- **Physical format minimums (information theory):** Requests below a valid file format's mandatory header size (e.g. `0.1 KB` = 102 bytes for a JPEG or PDF, whose minimum valid headers alone exceed ~630 B / ~1 KB) are mathematically impossible in any tool. When requested, `docfit` produces the **smallest valid spec-compliant file** and reports the exact format floor transparently.
 - Existing **encrypted/password-protected** PDFs must be unlocked before processing.
 - Pure-Go rewriting of **existing PDFs** supports classic xref/object PDFs (PDF 1.4); PDF 1.5+ compressed object streams (`ObjStm`) are detected clearly—images converted or merged into PDF always output clean PDF 1.4.
 - Planned enhancements: manual interactive crop box in the local Web UI, batch ZIP download, WebP decoding, and smart black-box PII redaction rectangles.

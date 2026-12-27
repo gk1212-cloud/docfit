@@ -377,15 +377,15 @@ func buildJFIFSegment(dpi int) []byte {
 	return seg
 }
 
-// PadJPEGToMinBytes inserts spec-compliant JPEG COM segments (0xFF 0xFE) right
-// after SOI/APP0 so an ultra-simple image (e.g. a clean signature) meets a
-// portal's strict minimum KB requirement without altering pixel data.
+// PadJPEGToMinBytes inserts spec-compliant JPEG COM segments (0xFF 0xFE) and
+// ISO/IEC 10918-1 0xFF fill bytes right after SOI/APP0 to hit minBytes to the
+// exact single byte without altering pixel data.
 func PadJPEGToMinBytes(data []byte, minBytes int) []byte {
 	if len(data) >= minBytes || len(data) < 20 {
 		return data
 	}
 	needed := minBytes - len(data)
-	// Insert right after SOI (2 bytes) + optional APP0.
+	// Insert right after SOI (2 bytes) + optional APP0 (guaranteed before a 0xFF marker).
 	insertAt := 2
 	if len(data) > 4 && data[2] == 0xFF && data[3] == 0xE0 {
 		segLen := int(binary.BigEndian.Uint16(data[4:6]))
@@ -395,12 +395,8 @@ func PadJPEGToMinBytes(data []byte, minBytes int) []byte {
 	}
 	var pad bytes.Buffer
 	const maxPayload = 65530
-	for needed > 0 {
-		// Each COM segment has 4 bytes overhead (0xFF 0xFE + 2-byte length).
-		if needed <= 4 {
-			pad.Write([]byte{0xFF, 0xFE, 0x00, 0x02})
-			break
-		}
+	for needed >= 4 {
+		// Split cleanly so remainder is never trapped at 1..3 unless final tiny tail.
 		payload := needed - 4
 		if payload > maxPayload {
 			payload = maxPayload
@@ -409,9 +405,12 @@ func PadJPEGToMinBytes(data []byte, minBytes int) []byte {
 		lenBuf := make([]byte, 2)
 		binary.BigEndian.PutUint16(lenBuf, uint16(payload+2))
 		pad.Write(lenBuf)
-		// Fill with inert ASCII spaces so decoders treat it as empty comment.
 		pad.Write(bytes.Repeat([]byte{' '}, payload))
 		needed -= payload + 4
+	}
+	// Per JPEG spec B.1.1.2, any number of 0xFF fill bytes before a marker is valid.
+	if needed > 0 && insertAt < len(data) && data[insertAt] == 0xFF {
+		pad.Write(bytes.Repeat([]byte{0xFF}, needed))
 	}
 	out := make([]byte, 0, len(data)+pad.Len())
 	out = append(out, data[:insertAt]...)

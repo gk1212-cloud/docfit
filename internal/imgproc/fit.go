@@ -16,35 +16,41 @@ type FitOptions struct {
 	MaxHeight        int    // upper bound when Height == 0
 	MinKB            int    // minimum target size in KB (1024 bytes)
 	MaxKB            int    // maximum target size in KB (1024 bytes)
+	MinBytes         int    // exact minimum target in bytes (overrides MinKB if > 0)
+	MaxBytes         int    // exact maximum target in bytes (overrides MaxKB if > 0)
+	TargetBytes      int    // exact byte target (highest quality <= TargetBytes, then 1-byte-exact pad)
 	DPI              int    // JFIF/pHYs DPI tag (default 96)
 	FitMode          string // "cover", "pad", "contain", "stretch"
 	Grayscale        bool
 	EnhanceSignature bool
 	StripMetadata    bool
-	AllowDownscale   bool // allow adaptive shrinking below requested bounds if q=15 still > MaxKB
-	QualityMin       int  // minimum JPEG quality floor (default 15)
+	AllowDownscale   bool // allow adaptive shrinking below requested bounds if q=1 still > MaxBytes
+	QualityMin       int  // minimum JPEG quality floor (default 15, auto-drops to 1 for tight budgets)
 }
 
 // FitResult describes the processed output and how constraints were satisfied.
 type FitResult struct {
-	Data       []byte         `json:"-"`
-	Format     string         `json:"format"`
-	Width      int            `json:"width"`
-	Height     int            `json:"height"`
-	DPI        int            `json:"dpi"`
-	SizeBytes  int            `json:"size_bytes"`
-	Quality    int            `json:"quality,omitempty"`
-	Padded     bool           `json:"padded,omitempty"`
-	Downscaled bool           `json:"downscaled,omitempty"`
-	InRange    bool           `json:"in_range"`
-	Warning    string         `json:"warning,omitempty"`
-	BeforeMeta MetadataReport `json:"before_meta"`
-	AfterMeta  MetadataReport `json:"after_meta"`
-	LeaksWiped int            `json:"leaks_wiped"`
+	Data               []byte         `json:"-"`
+	Format             string         `json:"format"`
+	Width              int            `json:"width"`
+	Height             int            `json:"height"`
+	DPI                int            `json:"dpi"`
+	SizeBytes          int            `json:"size_bytes"`
+	Quality            int            `json:"quality,omitempty"`
+	Padded             bool           `json:"padded,omitempty"`
+	Downscaled         bool           `json:"downscaled,omitempty"`
+	AutoGrayscale      bool           `json:"auto_grayscale,omitempty"`
+	ExactMatch         bool           `json:"exact_match,omitempty"`
+	MinAchievableBytes int            `json:"min_achievable_bytes,omitempty"`
+	InRange            bool           `json:"in_range"`
+	Warning            string         `json:"warning,omitempty"`
+	BeforeMeta         MetadataReport `json:"before_meta"`
+	AfterMeta          MetadataReport `json:"after_meta"`
+	LeaksWiped         int            `json:"leaks_wiped"`
 }
 
 // FitBytes decodes raw image bytes, applies transforms and metadata scrubbing,
-// and solves exact [MinKB, MaxKB] byte bounds.
+// and solves exact [MinBytes, MaxBytes] / TargetBytes constraints.
 func FitBytes(input []byte, opts FitOptions) (FitResult, error) {
 	img, beforeMeta, err := Decode(input)
 	if err != nil {
@@ -55,9 +61,22 @@ func FitBytes(input []byte, opts FitOptions) (FitResult, error) {
 
 // FitImageWithMeta processes an already-decoded image using FitOptions.
 func FitImageWithMeta(img image.Image, beforeMeta MetadataReport, opts FitOptions) (FitResult, error) {
+	minBytes := opts.MinBytes
+	if minBytes <= 0 && opts.MinKB > 0 {
+		minBytes = opts.MinKB * 1024
+	}
+	maxBytes := opts.MaxBytes
+	if maxBytes <= 0 && opts.MaxKB > 0 {
+		maxBytes = opts.MaxKB * 1024
+	}
+	if opts.TargetBytes > 0 {
+		minBytes = opts.TargetBytes
+		maxBytes = opts.TargetBytes
+	}
+
 	format := strings.ToLower(strings.TrimSpace(opts.Format))
 	if format == "" || format == "auto" {
-		if beforeMeta.Format == "png" && opts.MaxKB == 0 && opts.MinKB == 0 {
+		if beforeMeta.Format == "png" && maxBytes == 0 && minBytes == 0 {
 			format = "png"
 		} else {
 			format = "jpg"
@@ -109,8 +128,6 @@ func FitImageWithMeta(img image.Image, beforeMeta MetadataReport, opts FitOption
 		work = ToGrayscale(work)
 	}
 
-	minBytes := opts.MinKB * 1024
-	maxBytes := opts.MaxKB * 1024
 	res := FitResult{
 		Format:     format,
 		Width:      work.Bounds().Dx(),
@@ -125,12 +142,13 @@ func FitImageWithMeta(img image.Image, beforeMeta MetadataReport, opts FitOption
 		if err != nil {
 			return FitResult{}, err
 		}
-		if maxBytes > 0 && len(out) > maxBytes && opts.AllowDownscale {
+		allowShrink := opts.AllowDownscale || (maxBytes > 0 && maxBytes < 10*1024)
+		if maxBytes > 0 && len(out) > maxBytes && allowShrink {
 			scaled := work
-			for i := 0; i < 8 && len(out) > maxBytes; i++ {
-				nw := int(math.Round(float64(scaled.Bounds().Dx()) * 0.85))
-				nh := int(math.Round(float64(scaled.Bounds().Dy()) * 0.85))
-				if nw < 64 || nh < 64 {
+			for i := 0; i < 16 && len(out) > maxBytes; i++ {
+				nw := int(math.Round(float64(scaled.Bounds().Dx()) * 0.80))
+				nh := int(math.Round(float64(scaled.Bounds().Dy()) * 0.80))
+				if nw < 1 || nh < 1 {
 					break
 				}
 				scaled = Resize(work, nw, nh)
@@ -149,7 +167,10 @@ func FitImageWithMeta(img image.Image, beforeMeta MetadataReport, opts FitOption
 		}
 		res.Data = out
 	} else {
-		out, q, downscaled, w, h, err := solveJPEG(work, minBytes, maxBytes, dpi, qMin, opts.StripMetadata, opts.AllowDownscale)
+		// Allow aggressive perceptual downscaling automatically when user asks for an exact
+		// target or an ultra-small budget (< 10 KB), even if allow_downscale wasn't toggled.
+		autoShrink := opts.AllowDownscale || opts.TargetBytes > 0 || (maxBytes > 0 && maxBytes < 10*1024)
+		out, q, downscaled, autoGray, w, h, err := solveJPEG(work, minBytes, maxBytes, dpi, qMin, opts.StripMetadata, autoShrink, opts.Grayscale)
 		if err != nil {
 			return FitResult{}, err
 		}
@@ -160,6 +181,7 @@ func FitImageWithMeta(img image.Image, beforeMeta MetadataReport, opts FitOption
 		res.Data = out
 		res.Quality = q
 		res.Downscaled = downscaled
+		res.AutoGrayscale = autoGray
 		res.Width = w
 		res.Height = h
 	}
@@ -169,9 +191,18 @@ func FitImageWithMeta(img image.Image, beforeMeta MetadataReport, opts FitOption
 	if len(beforeMeta.Leaks) > len(res.AfterMeta.Leaks) {
 		res.LeaksWiped = len(beforeMeta.Leaks) - len(res.AfterMeta.Leaks)
 	}
+	if opts.TargetBytes > 0 && res.SizeBytes == opts.TargetBytes {
+		res.ExactMatch = true
+	}
 	if maxBytes > 0 && res.SizeBytes > maxBytes {
 		res.InRange = false
-		res.Warning = fmt.Sprintf("output %d B exceeds max %d B (try enabling downscale or lowering dimensions)", res.SizeBytes, maxBytes)
+		res.MinAchievableBytes = res.SizeBytes
+		if format == "jpg" && maxBytes < 650 {
+			res.Warning = fmt.Sprintf("physical %s header minimum is ~%d B; requested %d B (%.2f KB) is mathematically impossible for any valid %s file — smallest valid file produced",
+				strings.ToUpper(format), res.SizeBytes, maxBytes, float64(maxBytes)/1024.0, strings.ToUpper(format))
+		} else {
+			res.Warning = fmt.Sprintf("output %d B exceeds max %d B (smallest achievable valid %s produced)", res.SizeBytes, maxBytes, strings.ToUpper(format))
+		}
 	}
 	if minBytes > 0 && res.SizeBytes < minBytes {
 		res.InRange = false
@@ -180,26 +211,26 @@ func FitImageWithMeta(img image.Image, beforeMeta MetadataReport, opts FitOption
 	return res, nil
 }
 
-// solveJPEG binary-searches JPEG quality to pick the HIGHEST quality that fits
-// inside [minBytes, maxBytes], optionally downscaling if qMin still exceeds maxBytes.
-func solveJPEG(work *image.NRGBA, minBytes, maxBytes, dpi, qMin int, stripMeta, allowDownscale bool) (data []byte, quality int, downscaled bool, w, h int, err error) {
+// solveJPEG maximizes perceptual quality inside [minBytes, maxBytes]:
+//  1. Full resolution, original color, binary-search quality [qMin, 100]
+//  2. Full resolution, original color, ultra-low quality [1, qMin-1]
+//  3. Progressive smooth area-average downscale (color, then grayscale if ultra-tight)
+//     down to 1x1 so even impossible requests like 0.1 KB return the physical format floor.
+func solveJPEG(work *image.NRGBA, minBytes, maxBytes, dpi, qMin int, stripMeta, allowDownscale, alreadyGray bool) (data []byte, quality int, downscaled, autoGray bool, w, h int, err error) {
 	w, h = work.Bounds().Dx(), work.Bounds().Dy()
-	// No size limit: encode crisp high quality.
 	if maxBytes <= 0 && minBytes <= 0 {
 		out, e := EncodeJPEG(work, 90, dpi, stripMeta)
-		return out, 90, false, w, h, e
+		return out, 90, false, false, w, h, e
 	}
-
-	// Only a minimum target: encode at max quality; caller pads if still under.
 	if maxBytes <= 0 {
 		out, e := EncodeJPEG(work, 100, dpi, stripMeta)
-		return out, 100, false, w, h, e
+		return out, 100, false, false, w, h, e
 	}
 
-	trySearch := func(img *image.NRGBA) ([]byte, int, bool, error) {
-		lo, hi := qMin, 100
+	searchRange := func(img *image.NRGBA, loQ, hiQ int) ([]byte, int, bool, error) {
+		lo, hi := loQ, hiQ
 		var best []byte
-		bestQ := qMin
+		bestQ := loQ
 		found := false
 		for lo <= hi {
 			mid := (lo + hi) / 2
@@ -217,40 +248,78 @@ func solveJPEG(work *image.NRGBA, minBytes, maxBytes, dpi, qMin int, stripMeta, 
 			}
 		}
 		if !found {
-			// Return qMin attempt so caller knows smallest achievable at current dims.
-			enc, e := EncodeJPEG(img, qMin, dpi, stripMeta)
-			return enc, qMin, false, e
+			enc, e := EncodeJPEG(img, loQ, dpi, stripMeta)
+			return enc, loQ, false, e
 		}
 		return best, bestQ, true, nil
 	}
 
-	out, q, ok, e := trySearch(work)
+	// Tier 1: full resolution, crisp quality range [qMin..100].
+	out, q, ok, e := searchRange(work, qMin, 100)
 	if e != nil {
-		return nil, 0, false, w, h, e
+		return nil, 0, false, false, w, h, e
 	}
-	if ok || !allowDownscale {
-		// If below minBytes and max allows higher quality, q=100 was already tried when ok==true.
-		return out, q, false, w, h, nil
+	if ok {
+		return out, q, false, false, w, h, nil
 	}
 
-	// Adaptive downscale fallback while preserving aspect ratio.
-	cur := work
-	for i := 0; i < 10; i++ {
-		nw := int(math.Round(float64(cur.Bounds().Dx()) * 0.85))
-		nh := int(math.Round(float64(cur.Bounds().Dy()) * 0.85))
-		if nw < 64 || nh < 64 {
-			break
-		}
-		cur = Resize(work, nw, nh)
-		out, q, ok, e = trySearch(cur)
+	// Tier 2: full resolution, allow quality down to 1 before shrinking dimensions.
+	if qMin > 1 {
+		out, q, ok, e = searchRange(work, 1, qMin-1)
 		if e != nil {
-			return nil, 0, true, nw, nh, e
+			return nil, 0, false, false, w, h, e
 		}
-		w, h = nw, nh
-		downscaled = true
 		if ok {
-			return out, q, true, w, h, nil
+			return out, q, false, false, w, h, nil
 		}
 	}
-	return out, q, downscaled, w, h, nil
+
+	if !allowDownscale {
+		return out, q, false, false, w, h, nil
+	}
+
+	// Tier 3: try luminance-only grayscale at full resolution before sacrificing sharpness.
+	var grayWork *image.NRGBA
+	if !alreadyGray {
+		grayWork = ToGrayscale(work)
+		if gOut, gQ, gOk, gErr := searchRange(grayWork, 1, 95); gErr == nil && gOk {
+			return gOut, gQ, false, true, w, h, nil
+		}
+	} else {
+		grayWork = work
+	}
+
+	// Tier 4: progressive smooth area-average downscale all the way down to physical floor.
+	scales := []float64{0.85, 0.72, 0.60, 0.50, 0.40, 0.32, 0.25, 0.18, 0.13, 0.09, 0.06, 0.04, 0.02}
+	for _, sc := range scales {
+		nw := int(math.Round(float64(w) * sc))
+		nh := int(math.Round(float64(h) * sc))
+		if nw < 1 {
+			nw = 1
+		}
+		if nh < 1 {
+			nh = 1
+		}
+		cur := Resize(work, nw, nh)
+		if cOut, cQ, cOk, cErr := searchRange(cur, 1, 95); cErr == nil && cOk {
+			return cOut, cQ, true, false, nw, nh, nil
+		}
+		if !alreadyGray {
+			gCur := ToGrayscale(cur)
+			if gOut, gQ, gOk, gErr := searchRange(gCur, 1, 95); gErr == nil && gOk {
+				return gOut, gQ, true, true, nw, nh, nil
+			}
+		}
+		if nw == 1 && nh == 1 {
+			break
+		}
+	}
+
+	// Absolute physical minimum floor: 1x1 JPEG at q=1.
+	tiny := Resize(grayWork, 1, 1)
+	floor, fErr := EncodeJPEG(tiny, 1, dpi, stripMeta)
+	if fErr != nil {
+		return out, q, true, false, w, h, fErr
+	}
+	return floor, 1, true, !alreadyGray, 1, 1, nil
 }

@@ -217,25 +217,27 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 }
 
 type fitAPIResponse struct {
-	Filename   string   `json:"filename"`
-	Format     string   `json:"format"`
-	MimeType   string   `json:"mime_type"`
-	Width      int      `json:"width,omitempty"`
-	Height     int      `json:"height,omitempty"`
-	Pages      int      `json:"pages,omitempty"`
-	DPI        int      `json:"dpi,omitempty"`
-	Entries    int      `json:"entries,omitempty"`
-	BeforeSize int      `json:"before_size"`
-	AfterSize  int      `json:"after_size"`
-	Quality    int      `json:"quality,omitempty"`
-	Padded     bool     `json:"padded,omitempty"`
-	Downscaled bool     `json:"downscaled,omitempty"`
-	InRange    bool     `json:"in_range"`
-	Warning    string   `json:"warning,omitempty"`
-	BeforeLeak []string `json:"before_leaks"`
-	AfterLeak  []string `json:"after_leaks"`
-	LeaksWiped int      `json:"leaks_wiped"`
-	DataBase64 string   `json:"data_base64"`
+	Filename           string   `json:"filename"`
+	Format             string   `json:"format"`
+	MimeType           string   `json:"mime_type"`
+	Width              int      `json:"width,omitempty"`
+	Height             int      `json:"height,omitempty"`
+	Pages              int      `json:"pages,omitempty"`
+	DPI                int      `json:"dpi,omitempty"`
+	Entries            int      `json:"entries,omitempty"`
+	BeforeSize         int      `json:"before_size"`
+	AfterSize          int      `json:"after_size"`
+	Quality            int      `json:"quality,omitempty"`
+	Padded             bool     `json:"padded,omitempty"`
+	Downscaled         bool     `json:"downscaled,omitempty"`
+	ExactMatch         bool     `json:"exact_match,omitempty"`
+	MinAchievableBytes int      `json:"min_achievable_bytes,omitempty"`
+	InRange            bool     `json:"in_range"`
+	Warning            string   `json:"warning,omitempty"`
+	BeforeLeak         []string `json:"before_leaks"`
+	AfterLeak          []string `json:"after_leaks"`
+	LeaksWiped         int      `json:"leaks_wiped"`
+	DataBase64         string   `json:"data_base64"`
 }
 
 func (s *Server) handleFit(w http.ResponseWriter, r *http.Request) {
@@ -304,8 +306,9 @@ func (s *Server) handleFit(w http.ResponseWriter, r *http.Request) {
 
 	if isPDFInput {
 		res, err := pdfproc.FitPDF(data, pdfproc.FitPDFOptions{
-			MinKB:         opts.minKB,
-			MaxKB:         opts.maxKB,
+			MinBytes:      opts.minBytes,
+			MaxBytes:      opts.maxBytes,
+			TargetBytes:   opts.targetBytes,
 			DPI:           opts.dpi,
 			Grayscale:     opts.grayscale,
 			StripMetadata: opts.stripMeta,
@@ -315,22 +318,24 @@ func (s *Server) handleFit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, fitAPIResponse{
-			Filename:   baseName + "-fit.pdf",
-			Format:     "pdf",
-			MimeType:   "application/pdf",
-			Pages:      res.AfterMeta.Pages,
-			DPI:        opts.dpi,
-			BeforeSize: len(data),
-			AfterSize:  res.SizeBytes,
-			Quality:    res.Quality,
-			Padded:     res.Padded,
-			Downscaled: res.Downscaled,
-			InRange:    res.InRange,
-			Warning:    res.Warning,
-			BeforeLeak: nonNil(res.BeforeMeta.Leaks),
-			AfterLeak:  nonNil(res.AfterMeta.Leaks),
-			LeaksWiped: res.LeaksWiped,
-			DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+			Filename:           baseName + "-fit.pdf",
+			Format:             "pdf",
+			MimeType:           "application/pdf",
+			Pages:              res.AfterMeta.Pages,
+			DPI:                opts.dpi,
+			BeforeSize:         len(data),
+			AfterSize:          res.SizeBytes,
+			Quality:            res.Quality,
+			Padded:             res.Padded,
+			Downscaled:         res.Downscaled,
+			ExactMatch:         res.ExactMatch,
+			MinAchievableBytes: res.MinAchievableBytes,
+			InRange:            res.InRange,
+			Warning:            res.Warning,
+			BeforeLeak:         nonNil(res.BeforeMeta.Leaks),
+			AfterLeak:          nonNil(res.AfterMeta.Leaks),
+			LeaksWiped:         res.LeaksWiped,
+			DataBase64:         base64.StdEncoding.EncodeToString(res.Data),
 		})
 		return
 	}
@@ -345,8 +350,9 @@ func (s *Server) handleFit(w http.ResponseWriter, r *http.Request) {
 		res, err := pdfproc.BuildFromImages([]image.Image{img}, pdfproc.PageOptions{
 			PageSize:         opts.pageSize,
 			DPI:              opts.dpi,
-			MinKB:            opts.minKB,
-			MaxKB:            opts.maxKB,
+			MinBytes:         opts.minBytes,
+			MaxBytes:         opts.maxBytes,
+			TargetBytes:      opts.targetBytes,
 			Grayscale:        opts.grayscale,
 			EnhanceSignature: opts.enhanceSig,
 			StripMetadata:    opts.stripMeta,
@@ -356,22 +362,24 @@ func (s *Server) handleFit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, fitAPIResponse{
-			Filename:   baseName + "-fit.pdf",
-			Format:     "pdf",
-			MimeType:   "application/pdf",
-			Pages:      res.Pages,
-			DPI:        res.DPI,
-			BeforeSize: len(data),
-			AfterSize:  res.SizeBytes,
-			Quality:    res.Quality,
-			Padded:     res.Padded,
-			Downscaled: res.Downscaled,
-			InRange:    res.InRange,
-			Warning:    res.Warning,
-			BeforeLeak: nonNil(beforeMeta.Leaks),
-			AfterLeak:  []string{},
-			LeaksWiped: len(beforeMeta.Leaks),
-			DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+			Filename:           baseName + "-fit.pdf",
+			Format:             "pdf",
+			MimeType:           "application/pdf",
+			Pages:              res.Pages,
+			DPI:                res.DPI,
+			BeforeSize:         len(data),
+			AfterSize:          res.SizeBytes,
+			Quality:            res.Quality,
+			Padded:             res.Padded,
+			Downscaled:         res.Downscaled,
+			ExactMatch:         res.ExactMatch,
+			MinAchievableBytes: res.MinAchievableBytes,
+			InRange:            res.InRange,
+			Warning:            res.Warning,
+			BeforeLeak:         nonNil(beforeMeta.Leaks),
+			AfterLeak:          []string{},
+			LeaksWiped:         len(beforeMeta.Leaks),
+			DataBase64:         base64.StdEncoding.EncodeToString(res.Data),
 		})
 		return
 	}
@@ -383,8 +391,9 @@ func (s *Server) handleFit(w http.ResponseWriter, r *http.Request) {
 		Height:           opts.height,
 		MaxWidth:         opts.maxWidth,
 		MaxHeight:        opts.maxHeight,
-		MinKB:            opts.minKB,
-		MaxKB:            opts.maxKB,
+		MinBytes:         opts.minBytes,
+		MaxBytes:         opts.maxBytes,
+		TargetBytes:      opts.targetBytes,
 		DPI:              opts.dpi,
 		FitMode:          opts.fitMode,
 		Grayscale:        opts.grayscale,
@@ -403,23 +412,25 @@ func (s *Server) handleFit(w http.ResponseWriter, r *http.Request) {
 		ext = "png"
 	}
 	writeJSON(w, http.StatusOK, fitAPIResponse{
-		Filename:   baseName + "-fit." + ext,
-		Format:     res.Format,
-		MimeType:   mime,
-		Width:      res.Width,
-		Height:     res.Height,
-		DPI:        res.DPI,
-		BeforeSize: len(data),
-		AfterSize:  res.SizeBytes,
-		Quality:    res.Quality,
-		Padded:     res.Padded,
-		Downscaled: res.Downscaled,
-		InRange:    res.InRange,
-		Warning:    res.Warning,
-		BeforeLeak: nonNil(res.BeforeMeta.Leaks),
-		AfterLeak:  nonNil(res.AfterMeta.Leaks),
-		LeaksWiped: res.LeaksWiped,
-		DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+		Filename:           baseName + "-fit." + ext,
+		Format:             res.Format,
+		MimeType:           mime,
+		Width:              res.Width,
+		Height:             res.Height,
+		DPI:                res.DPI,
+		BeforeSize:         len(data),
+		AfterSize:          res.SizeBytes,
+		Quality:            res.Quality,
+		Padded:             res.Padded,
+		Downscaled:         res.Downscaled,
+		ExactMatch:         res.ExactMatch,
+		MinAchievableBytes: res.MinAchievableBytes,
+		InRange:            res.InRange,
+		Warning:            res.Warning,
+		BeforeLeak:         nonNil(res.BeforeMeta.Leaks),
+		AfterLeak:          nonNil(res.AfterMeta.Leaks),
+		LeaksWiped:         res.LeaksWiped,
+		DataBase64:         base64.StdEncoding.EncodeToString(res.Data),
 	})
 }
 
@@ -645,6 +656,9 @@ type parsedOpts struct {
 	maxHeight      int
 	minKB          int
 	maxKB          int
+	minBytes       int
+	maxBytes       int
+	targetBytes    int
 	dpi            int
 	fitMode        string
 	pageSize       string
@@ -655,18 +669,29 @@ type parsedOpts struct {
 }
 
 func parseFormOptions(r *http.Request) parsedOpts {
+	minKBf := atofSafe(r.FormValue("min_kb"))
+	maxKBf := atofSafe(r.FormValue("max_kb"))
+	targetKBf := atofSafe(r.FormValue("target_kb"))
 	o := parsedOpts{
-		format:    strings.ToLower(strings.TrimSpace(r.FormValue("format"))),
-		width:     atoiSafe(r.FormValue("width")),
-		height:    atoiSafe(r.FormValue("height")),
-		maxWidth:  atoiSafe(r.FormValue("max_width")),
-		maxHeight: atoiSafe(r.FormValue("max_height")),
-		minKB:     atoiSafe(r.FormValue("min_kb")),
-		maxKB:     atoiSafe(r.FormValue("max_kb")),
-		dpi:       atoiSafe(r.FormValue("dpi")),
-		fitMode:   strings.TrimSpace(r.FormValue("fit_mode")),
-		pageSize:  strings.TrimSpace(r.FormValue("page_size")),
-		stripMeta: r.FormValue("strip_metadata") != "false",
+		format:      strings.ToLower(strings.TrimSpace(r.FormValue("format"))),
+		width:       atoiSafe(r.FormValue("width")),
+		height:      atoiSafe(r.FormValue("height")),
+		maxWidth:    atoiSafe(r.FormValue("max_width")),
+		maxHeight:   atoiSafe(r.FormValue("max_height")),
+		minKB:       int(minKBf + 0.5),
+		maxKB:       int(maxKBf + 0.5),
+		minBytes:    int(minKBf*1024 + 0.5),
+		maxBytes:    int(maxKBf*1024 + 0.5),
+		targetBytes: int(targetKBf*1024 + 0.5),
+		dpi:         atoiSafe(r.FormValue("dpi")),
+		fitMode:     strings.TrimSpace(r.FormValue("fit_mode")),
+		pageSize:    strings.TrimSpace(r.FormValue("page_size")),
+		stripMeta:   r.FormValue("strip_metadata") != "false",
+	}
+	if o.targetBytes > 0 {
+		o.minBytes = o.targetBytes
+		o.maxBytes = o.targetBytes
+		o.maxKB = (o.targetBytes + 1023) / 1024
 	}
 	o.grayscale = r.FormValue("grayscale") == "true"
 	o.enhanceSig = r.FormValue("enhance_signature") == "true"
@@ -681,6 +706,14 @@ func parseFormOptions(r *http.Request) parsedOpts {
 		o.format = "auto"
 	}
 	return o
+}
+
+func atofSafe(s string) float64 {
+	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || f < 0 {
+		return 0
+	}
+	return f
 }
 
 func atoiSafe(s string) int {
