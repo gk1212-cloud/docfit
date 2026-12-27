@@ -255,6 +255,12 @@ make release  # Linux/macOS/Windows static binaries in dist/
 
 See [SECURITY.md](SECURITY.md) for the full threat model and vulnerability reporting process.
 
+## Bugs, Feedback & Preset Requests
+
+The main compressor never sends any data over the network. To report a bug or request a new exam/visa preset (no GitHub account required), use the separate opt-in portal:
+- **Public form:** https://docfit-feedback-128171179098.asia-east1.run.app *(never include personal IDs)*
+- **GitHub Issues:** https://github.com/gk1212-cloud/docfit/issues
+
 ## License
 
 MIT © [gk1212-cloud](https://github.com/gk1212-cloud) — Contributions welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
