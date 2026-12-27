@@ -6,6 +6,8 @@
 
 Built purely with the **Go standard library** (~6.6 MB static binary, zero third-party packages, zero network calls). You can read every single line before trusting it with sensitive identity documents.
 
+![docfit offline local web UI](docs/web-ui.png)
+
 ---
 
 ## Why `docfit`?
