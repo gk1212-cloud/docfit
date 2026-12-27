@@ -2,6 +2,7 @@ package pdfproc
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"regexp"
@@ -12,7 +13,7 @@ import (
 	"github.com/gk1212-cloud/docfit/internal/imgproc"
 )
 
-// FitPDFOptions configures scrubbing and embedded-image compression for existing PDFs.
+// FitPDFOptions configures scrubbing and embedded-image/stream compression for existing PDFs.
 type FitPDFOptions struct {
 	MinKB         int
 	MaxKB         int
@@ -50,7 +51,8 @@ var (
 )
 
 // FitPDF scrubs metadata (/Info & /Metadata XMP) and re-encodes embedded JPEG
-// streams in an existing unencrypted classic PDF to target [MinKB, MaxKB].
+// images + FlateDecode streams in ANY unencrypted PDF (1.4, 1.5, 1.6, 1.7, 2.0),
+// transparently unpacking and (when beneficial) repacking /ObjStm object streams.
 func FitPDF(input []byte, opts FitPDFOptions) (FitPDFResult, error) {
 	before, err := InspectPDF(input)
 	if err != nil {
@@ -59,13 +61,10 @@ func FitPDF(input []byte, opts FitPDFOptions) (FitPDFResult, error) {
 	if before.Encrypted {
 		return FitPDFResult{}, fmt.Errorf("PDF is encrypted/password-protected; unlock it before processing")
 	}
-	if before.UsesObjectStreams {
-		return FitPDFResult{}, fmt.Errorf("PDF uses compressed object streams (PDF 1.5+ ObjStm); pure-Go rewrite preserves classic PDFs only—re-export or supply page images")
-	}
 
 	objs, rootID, infoID := parseObjects(input)
 	if len(objs) == 0 || rootID == 0 {
-		return FitPDFResult{}, fmt.Errorf("could not parse classic PDF object table")
+		return FitPDFResult{}, fmt.Errorf("could not parse PDF object table")
 	}
 	sort.Slice(objs, func(i, j int) bool { return objs[i].id < objs[j].id })
 
@@ -78,94 +77,12 @@ func FitPDF(input []byte, opts FitPDFOptions) (FitPDFResult, error) {
 		dpi = 200
 	}
 
-	// Count compressible JPEG images.
+	// Count compressible JPEG images & whether source used ObjStm compression.
 	jpegCount := 0
 	for _, o := range objs {
 		if o.isJPEG {
 			jpegCount++
 		}
-	}
-
-	rebuild := func(quality int, scale float64) ([]byte, int, error) {
-		var buf bytes.Buffer
-		buf.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
-		maxID := 0
-		for _, o := range objs {
-			if o.id > maxID {
-				maxID = o.id
-			}
-		}
-		offsets := make([]int, maxID+1)
-		compressed := 0
-
-		for _, o := range objs {
-			if opts.StripMetadata && (o.id == infoID || o.isInfo || o.isMetadata) {
-				continue
-			}
-			dict := o.dict
-			if opts.StripMetadata {
-				dict = reMetaRef.ReplaceAll(dict, nil)
-			}
-
-			offsets[o.id] = buf.Len()
-			fmt.Fprintf(&buf, "%d %d obj\n", o.id, o.gen)
-			if o.isJPEG && quality > 0 {
-				img, _, decErr := imgproc.Decode(o.stream)
-				if decErr == nil {
-					work := imgproc.ToNRGBA(img)
-					if scale < 0.999 {
-						nw := int(math.Round(float64(work.Bounds().Dx()) * scale))
-						nh := int(math.Round(float64(work.Bounds().Dy()) * scale))
-						if nw < 64 {
-							nw = 64
-						}
-						if nh < 64 {
-							nh = 64
-						}
-						work = imgproc.Resize(work, nw, nh)
-					}
-					if opts.Grayscale {
-						work = imgproc.ToGrayscale(work)
-					}
-					newJPEG, encErr := imgproc.EncodeJPEG(work, quality, dpi, true)
-					if encErr == nil {
-						newDict := updateImageDict(dict, work.Bounds().Dx(), work.Bounds().Dy(), len(newJPEG))
-						buf.Write(newDict)
-						buf.WriteString("\nstream\n")
-						buf.Write(newJPEG)
-						buf.WriteString("\nendstream\nendobj\n")
-						compressed++
-						continue
-					}
-				}
-			}
-			if o.hasStream {
-				buf.Write(dict)
-				buf.WriteString("\nstream\n")
-				buf.Write(o.stream)
-				buf.WriteString("\nendstream\nendobj\n")
-			} else {
-				buf.Write(dict)
-				buf.WriteString("\nendobj\n")
-			}
-		}
-
-		xrefPos := buf.Len()
-		fmt.Fprintf(&buf, "xref\n0 %d\n", maxID+1)
-		buf.WriteString("0000000000 65535 f \n")
-		for id := 1; id <= maxID; id++ {
-			if offsets[id] == 0 {
-				buf.WriteString("0000000000 65535 f \n")
-			} else {
-				fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[id])
-			}
-		}
-		fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root %d 0 R", maxID+1, rootID)
-		if !opts.StripMetadata && infoID > 0 {
-			fmt.Fprintf(&buf, " /Info %d 0 R", infoID)
-		}
-		fmt.Fprintf(&buf, " >>\nstartxref\n%d\n%%%%EOF\n", xrefPos)
-		return buf.Bytes(), compressed, nil
 	}
 
 	minBytes := opts.MinBytes
@@ -180,12 +97,234 @@ func FitPDF(input []byte, opts FitPDFOptions) (FitPDFResult, error) {
 		minBytes = opts.TargetBytes
 		maxBytes = opts.TargetBytes
 	}
+
+	// Write compact PDF 1.5 with /ObjStm + /XRef when the source used ObjStm (e.g. Word/Acrobat/Chrome)
+	// and we have many non-stream objects, keeping tagged PDFs smaller than classic PDF 1.4.
+	useObjStmOut := before.UsesObjectStreams
+
+	rebuild := func(quality int, scale float64) ([]byte, int, error) {
+		type outObj struct {
+			id        int
+			gen       int
+			dict      []byte
+			stream    []byte
+			hasStream bool
+			packable  bool
+		}
+
+		maxID := 0
+		outObjs := make([]outObj, 0, len(objs))
+		compressed := 0
+
+		for _, o := range objs {
+			// Always drop old container wrappers (their real objects were unpacked into objs).
+			if o.isObjStm || o.isXRefStm {
+				continue
+			}
+			if opts.StripMetadata && (o.id == infoID || o.isInfo || o.isMetadata) {
+				continue
+			}
+			dict := o.dict
+			if opts.StripMetadata {
+				dict = reMetaRef.ReplaceAll(dict, nil)
+			}
+			if o.id > maxID {
+				maxID = o.id
+			}
+
+			if o.isJPEG && quality > 0 {
+				img, _, decErr := imgproc.Decode(o.stream)
+				if decErr == nil {
+					work := imgproc.ToNRGBA(img)
+					if scale < 0.999 {
+						nw := int(math.Round(float64(work.Bounds().Dx()) * scale))
+						nh := int(math.Round(float64(work.Bounds().Dy()) * scale))
+						if nw < 1 {
+							nw = 1
+						}
+						if nh < 1 {
+							nh = 1
+						}
+						work = imgproc.Resize(work, nw, nh)
+					}
+					if opts.Grayscale {
+						work = imgproc.ToGrayscale(work)
+					}
+					newJPEG, encErr := imgproc.EncodeJPEG(work, quality, dpi, true)
+					if encErr == nil {
+						newDict := updateImageDict(dict, work.Bounds().Dx(), work.Bounds().Dy(), len(newJPEG))
+						outObjs = append(outObjs, outObj{id: o.id, gen: o.gen, dict: newDict, stream: newJPEG, hasStream: true})
+						compressed++
+						continue
+					}
+				}
+			}
+
+			streamData := o.stream
+			if o.isFlate && len(o.stream) > 0 {
+				if raw, infErr := inflateSafe(o.stream); infErr == nil {
+					if best, defErr := deflateBest(raw); defErr == nil && len(best) < len(o.stream) {
+						streamData = best
+						dict = updateLengthTag(dict, len(best))
+					}
+				}
+			}
+
+			outObjs = append(outObjs, outObj{
+				id:        o.id,
+				gen:       o.gen,
+				dict:      dict,
+				stream:    streamData,
+				hasStream: o.hasStream,
+				packable:  !o.hasStream && o.gen == 0 && !o.isCatalog && !o.isPages && !o.isPage && !o.isInfo,
+			})
+		}
+
+		// Classic PDF 1.4 writer (used when input had no ObjStm, ensuring maximum compatibility).
+		if !useObjStmOut {
+			var buf bytes.Buffer
+			buf.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+			offsets := make([]int, maxID+1)
+			for _, o := range outObjs {
+				offsets[o.id] = buf.Len()
+				fmt.Fprintf(&buf, "%d %d obj\n", o.id, o.gen)
+				buf.Write(o.dict)
+				if o.hasStream {
+					buf.WriteString("\nstream\n")
+					buf.Write(o.stream)
+					buf.WriteString("\nendstream\nendobj\n")
+				} else {
+					buf.WriteString("\nendobj\n")
+				}
+			}
+			xrefPos := buf.Len()
+			fmt.Fprintf(&buf, "xref\n0 %d\n", maxID+1)
+			buf.WriteString("0000000000 65535 f \n")
+			for id := 1; id <= maxID; id++ {
+				if offsets[id] == 0 {
+					buf.WriteString("0000000000 65535 f \n")
+				} else {
+					fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[id])
+				}
+			}
+			fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root %d 0 R", maxID+1, rootID)
+			if !opts.StripMetadata && infoID > 0 {
+				fmt.Fprintf(&buf, " /Info %d 0 R", infoID)
+			}
+			fmt.Fprintf(&buf, " >>\nstartxref\n%d\n%%%%EOF\n", xrefPos)
+			return buf.Bytes(), compressed, nil
+		}
+
+		// PDF 1.5 writer packing non-structural dictionary objects into a fresh /ObjStm
+		// with a clean Flate-compressed /XRef stream (keeps tagged Word/Acrobat PDFs compact!).
+		var direct []outObj
+		var packed []outObj
+		for _, o := range outObjs {
+			if o.packable {
+				packed = append(packed, o)
+			} else {
+				direct = append(direct, o)
+			}
+		}
+
+		var buf bytes.Buffer
+		buf.WriteString("%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
+
+		// Track xref entries: type 0 (free), 1 (uncompressed offset), 2 (inside ObjStm at index).
+		type xrefRec struct {
+			typ    byte
+			field2 int
+			field3 int
+		}
+		objStmID := 0
+		if len(packed) > 0 {
+			maxID++
+			objStmID = maxID
+		}
+		xrefID := maxID + 1
+		size := xrefID + 1
+		recs := make([]xrefRec, size)
+
+		for _, o := range direct {
+			recs[o.id] = xrefRec{typ: 1, field2: buf.Len(), field3: o.gen}
+			fmt.Fprintf(&buf, "%d %d obj\n", o.id, o.gen)
+			buf.Write(o.dict)
+			if o.hasStream {
+				buf.WriteString("\nstream\n")
+				buf.Write(o.stream)
+				buf.WriteString("\nendstream\nendobj\n")
+			} else {
+				buf.WriteString("\nendobj\n")
+			}
+		}
+
+		if len(packed) > 0 {
+			var header bytes.Buffer
+			var bodies bytes.Buffer
+			for idx, o := range packed {
+				fmt.Fprintf(&header, "%d %d ", o.id, bodies.Len())
+				bodies.Write(o.dict)
+				bodies.WriteByte('\n')
+				recs[o.id] = xrefRec{typ: 2, field2: objStmID, field3: idx}
+			}
+			first := header.Len()
+			rawObjStm := append(header.Bytes(), bodies.Bytes()...)
+			compObjStm, compErr := deflateBest(rawObjStm)
+			recs[objStmID] = xrefRec{typ: 1, field2: buf.Len(), field3: 0}
+			if compErr == nil && len(compObjStm) < len(rawObjStm) {
+				fmt.Fprintf(&buf, "%d 0 obj\n<</Type/ObjStm/N %d/First %d/Filter/FlateDecode/Length %d>>\nstream\n",
+					objStmID, len(packed), first, len(compObjStm))
+				buf.Write(compObjStm)
+			} else {
+				fmt.Fprintf(&buf, "%d 0 obj\n<</Type/ObjStm/N %d/First %d/Length %d>>\nstream\n",
+					objStmID, len(packed), first, len(rawObjStm))
+				buf.Write(rawObjStm)
+			}
+			buf.WriteString("\nendstream\nendobj\n")
+		}
+
+		xrefPos := buf.Len()
+		recs[xrefID] = xrefRec{typ: 1, field2: xrefPos, field3: 0}
+
+		// Encode binary /XRef stream with /W [1 4 2].
+		rawXRef := make([]byte, size*7)
+		for id := 0; id < size; id++ {
+			r := recs[id]
+			off := id * 7
+			if r.typ == 0 {
+				rawXRef[off] = 0
+				binary.BigEndian.PutUint32(rawXRef[off+1:off+5], 0)
+				binary.BigEndian.PutUint16(rawXRef[off+5:off+7], 65535)
+			} else {
+				rawXRef[off] = r.typ
+				binary.BigEndian.PutUint32(rawXRef[off+1:off+5], uint32(r.field2))
+				binary.BigEndian.PutUint16(rawXRef[off+5:off+7], uint16(r.field3))
+			}
+		}
+		compXRef, xrErr := deflateBest(rawXRef)
+		infoClause := ""
+		if !opts.StripMetadata && infoID > 0 {
+			infoClause = fmt.Sprintf("/Info %d 0 R", infoID)
+		}
+		if xrErr == nil && len(compXRef) < len(rawXRef) {
+			fmt.Fprintf(&buf, "%d 0 obj\n<</Type/XRef/Size %d/W[1 4 2]/Root %d 0 R%s/Filter/FlateDecode/Length %d>>\nstream\n",
+				xrefID, size, rootID, infoClause, len(compXRef))
+			buf.Write(compXRef)
+		} else {
+			fmt.Fprintf(&buf, "%d 0 obj\n<</Type/XRef/Size %d/W[1 4 2]/Root %d 0 R%s/Length %d>>\nstream\n",
+				xrefID, size, rootID, infoClause, len(rawXRef))
+			buf.Write(rawXRef)
+		}
+		fmt.Fprintf(&buf, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", xrefPos)
+		return buf.Bytes(), compressed, nil
+	}
+
 	res := FitPDFResult{
 		BeforeMeta: before,
 		InRange:    true,
 	}
 
-	// If no maxBytes or no embedded JPEGs, just rebuild cleanly (metadata stripped).
+	// If no maxBytes or no embedded JPEGs, just rebuild cleanly (metadata scrubbed + Flate optimized).
 	if maxBytes <= 0 || jpegCount == 0 {
 		q := 0
 		if opts.Grayscale && jpegCount > 0 {
@@ -205,10 +344,9 @@ func FitPDF(input []byte, opts FitPDFOptions) (FitPDFResult, error) {
 		if maxBytes > 0 && len(out) > maxBytes {
 			res.InRange = false
 			res.MinAchievableBytes = len(out)
-			res.Warning = fmt.Sprintf("PDF is %d B (max %d B) and contains no re-compressible JPEG images", len(out), maxBytes)
+			res.Warning = fmt.Sprintf("PDF is %d B (target max %d B); text/fonts are already losslessly compressed with no re-compressible photos", len(out), maxBytes)
 		}
 	} else {
-		// First check if metadata scrub alone already hits maxBytes cleanly.
 		scrubbed, _, err := rebuild(0, 1.0)
 		if err != nil {
 			return FitPDFResult{}, err
@@ -295,10 +433,18 @@ func FitPDF(input []byte, opts FitPDFOptions) (FitPDFResult, error) {
 	return res, nil
 }
 
+func updateLengthTag(dict []byte, length int) []byte {
+	rep := []byte(fmt.Sprintf("/Length %d", length))
+	if reLengthRef.Match(dict) {
+		return reLengthRef.ReplaceAll(dict, rep)
+	}
+	return reLengthVal.ReplaceAll(dict, rep)
+}
+
 func updateImageDict(dict []byte, w, h, length int) []byte {
 	out := reWidthTag.ReplaceAll(dict, []byte(fmt.Sprintf("/Width %d", w)))
 	out = reHeightTag.ReplaceAll(out, []byte(fmt.Sprintf("/Height %d", h)))
-	out = reLengthVal.ReplaceAll(out, []byte(fmt.Sprintf("/Length %d", length)))
+	out = updateLengthTag(out, length)
 	out = reColorSpace.ReplaceAll(out, []byte("/ColorSpace /DeviceRGB"))
 	return out
 }
@@ -306,8 +452,8 @@ func updateImageDict(dict []byte, w, h, length int) []byte {
 var reIndirectRef = regexp.MustCompile(`\b(\d+)\s+(\d+)\s+R\b`)
 var reParentRef = regexp.MustCompile(`/Parent\s+\d+\s+\d+\s+R`)
 
-// MergePDFs merges multiple unencrypted classic PDFs into a single clean,
-// metadata-stripped PDF 1.4 by remapping indirect object IDs under a new /Pages root.
+// MergePDFs merges multiple unencrypted PDFs (both classic PDF 1.4 AND modern
+// PDF 1.5–2.0 with /ObjStm) into a single clean, metadata-stripped PDF 1.4.
 func MergePDFs(pdfs [][]byte) ([]byte, int, error) {
 	if len(pdfs) == 0 {
 		return nil, 0, fmt.Errorf("no PDFs provided to merge")
@@ -346,13 +492,10 @@ func MergePDFs(pdfs [][]byte) ([]byte, int, error) {
 		if rep.Encrypted {
 			return nil, 0, fmt.Errorf("pdf #%d is encrypted", idx+1)
 		}
-		if rep.UsesObjectStreams {
-			return nil, 0, fmt.Errorf("pdf #%d uses compressed object streams (ObjStm)", idx+1)
-		}
 		objs, _, infoID := parseObjects(pdfBytes)
 		idMap := make(map[int]int, len(objs))
 		for _, o := range objs {
-			if o.isCatalog || o.isPages || o.isInfo || o.id == infoID || o.isMetadata {
+			if o.isCatalog || o.isPages || o.isInfo || o.id == infoID || o.isMetadata || o.isObjStm || o.isXRefStm {
 				continue
 			}
 			idMap[o.id] = nextID

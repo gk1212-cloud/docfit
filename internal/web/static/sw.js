@@ -1,6 +1,6 @@
 // Cache-first Service Worker for docfit's static app shell ONLY.
 // User documents are NEVER sent over the network and NEVER cached.
-const CACHE = "docfit-shell-v1";
+const CACHE = "docfit-shell-v2";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
