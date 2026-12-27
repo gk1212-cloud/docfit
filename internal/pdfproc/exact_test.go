@@ -2,9 +2,14 @@ package pdfproc
 
 import (
 	"image"
+	"regexp"
 	"strings"
 	"testing"
 )
+
+func hasAdjacentStartXrefEOF(data []byte) bool {
+	return regexp.MustCompile(`startxref\s+\d+\s+%%EOF`).Match(data)
+}
 
 func TestExactSingleBytePDFTargetAndFloor(t *testing.T) {
 	scan := makeScan(600, 800, 7)
@@ -25,6 +30,9 @@ func TestExactSingleBytePDFTargetAndFloor(t *testing.T) {
 		rep, err := InspectPDF(res.Data)
 		if err != nil || rep.Pages != 1 {
 			t.Fatalf("exact PDF failed inspection: err=%v rep=%+v", err, rep)
+		}
+		if !hasAdjacentStartXrefEOF(res.Data) {
+			t.Fatalf("exact PDF %d B broke startxref/%%EOF adjacency", target)
 		}
 	}
 

@@ -400,35 +400,67 @@ func assembleImagePDF(items []pdfImage) []byte {
 	return buf.Bytes()
 }
 
-// padPDFToMinBytes inserts harmless PDF comment lines before %%EOF (and a
-// single trailing newline/space when needed == 1) so the file hits minBytes
-// to the exact single byte.
+// padPDFToMinBytes inserts harmless PDF comment lines immediately before xref
+// (updating startxref accurately) so startxref and %%EOF remain adjacent at
+// the end of the file per ISO 32000-1 §7.5.5 while hitting minBytes to the exact byte.
 func padPDFToMinBytes(data []byte, minBytes int) []byte {
 	if len(data) >= minBytes {
 		return data
 	}
-	idx := bytes.LastIndex(data, []byte("%%EOF"))
-	if idx < 0 {
-		return data
+	xrefIdx := bytes.LastIndex(data, []byte("\nxref\n"))
+	startXrefMarker := []byte("\nstartxref\n")
+	sxIdx := bytes.LastIndex(data, startXrefMarker)
+	eofIdx := bytes.LastIndex(data, []byte("\n%%EOF"))
+	if xrefIdx < 0 || sxIdx < 0 || eofIdx <= sxIdx {
+		// Fallback for unusual PDFs: keep trailing spaces after %%EOF.
+		return append(append([]byte{}, data...), bytes.Repeat([]byte{' '}, minBytes-len(data))...)
 	}
+	insertAt := xrefIdx + 1 // right before "xref\n"; no object offsets change
+	oldXrefPos := insertAt
+	valStart := sxIdx + len(startXrefMarker)
+	oldVal := data[valStart:eofIdx]
+	tail := data[eofIdx:]
+
 	needed := minBytes - len(data)
+	// Handle rare case where increasing startxref grows its decimal digit count.
+	padLen := needed
+	for i := 0; i < 4; i++ {
+		newVal := []byte(fmt.Sprintf("%d", oldXrefPos+padLen))
+		delta := len(newVal) - len(oldVal)
+		adjusted := needed - delta
+		if adjusted == padLen {
+			break
+		}
+		padLen = adjusted
+	}
+	if padLen < 0 {
+		padLen = 0
+	}
+
 	var pad bytes.Buffer
-	for needed >= 2 {
-		chunk := needed - 2 // '%' + '\n'
+	rem := padLen
+	for rem >= 2 {
+		chunk := rem - 2 // '%' + '\n'
 		if chunk > 120 {
 			chunk = 120
 		}
 		pad.WriteByte('%')
 		pad.Write(bytes.Repeat([]byte{' '}, chunk))
 		pad.WriteByte('\n')
-		needed -= chunk + 2
+		rem -= chunk + 2
 	}
-	out := make([]byte, 0, len(data)+pad.Len()+needed)
-	out = append(out, data[:idx]...)
+	newXrefPos := oldXrefPos + pad.Len()
+	newVal := []byte(fmt.Sprintf("%d", newXrefPos))
+
+	out := make([]byte, 0, minBytes+4)
+	out = append(out, data[:insertAt]...)
 	out = append(out, pad.Bytes()...)
-	out = append(out, data[idx:]...)
-	if needed == 1 {
-		out = append(out, ' ')
+	out = append(out, data[insertAt:valStart]...)
+	out = append(out, newVal...)
+	out = append(out, tail...)
+	if len(out) < minBytes {
+		// Handles exact 1-byte remainder (e.g. rem == 1) legally after %%EOF.
+		out = append(out, bytes.Repeat([]byte{' '}, minBytes-len(out))...)
 	}
 	return out
 }
