@@ -189,6 +189,8 @@ func Compress(filename string, data []byte, opts Options) (Result, error) {
 	switch kind {
 	case KindDOCX, KindPPTX, KindXLSX, KindZIP:
 		return compressArchive(filename, kind, data, opts)
+	case KindGZIP:
+		return recompressGZIP(data, opts)
 	default:
 		// Auto mode compresses arbitrary files to universally supported .zip.
 		return compressSingleToZIP(filepath.Base(filename), data, opts)
@@ -292,6 +294,38 @@ func compressGZIP(data []byte, opts Options) (Result, error) {
 	return res, nil
 }
 
+func recompressGZIP(data []byte, opts Options) (Result, error) {
+	gr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return Result{}, fmt.Errorf("invalid gzip stream: %w", err)
+	}
+	defer gr.Close()
+	raw, err := io.ReadAll(io.LimitReader(gr, MaxEntryUncompressed+1))
+	if err != nil {
+		return Result{}, fmt.Errorf("decompress gzip: %w", err)
+	}
+	if int64(len(raw)) > MaxEntryUncompressed {
+		return Result{}, fmt.Errorf("gzip stream exceeds uncompressed safety limit (%d MB)", MaxEntryUncompressed>>20)
+	}
+	res, err := compressGZIP(raw, opts)
+	if err != nil {
+		return Result{}, err
+	}
+	// If input was already compressed at equal/better level, keep the smaller bytes.
+	if len(data) <= len(res.Data) {
+		res.Data = data
+		res.SizeBytes = len(data)
+		if opts.MaxKB > 0 && len(data) > opts.MaxKB*1024 {
+			res.InRange = false
+			res.Warning = fmt.Sprintf("GZIP is %d B (target max %d B); lossless compression cannot shrink this file further", len(data), opts.MaxKB*1024)
+		} else {
+			res.InRange = true
+			res.Warning = "file is already optimally compressed; kept original GZIP stream"
+		}
+	}
+	return res, nil
+}
+
 type archiveEntry struct {
 	name    string
 	data    []byte
@@ -331,7 +365,7 @@ func compressArchive(filename string, kind Kind, input []byte, opts Options) (Re
 		if totalUncomp > MaxTotalUncompressed {
 			return Result{}, fmt.Errorf("archive exceeds max uncompressed size (%d MB)", MaxTotalUncompressed>>20)
 		}
-		if opts.StripMetadata && strings.EqualFold(f.Name, "docProps/core.xml") {
+		if opts.StripMetadata && (strings.EqualFold(f.Name, "docProps/core.xml") || strings.EqualFold(f.Name, "docProps/app.xml")) {
 			b = scrubCoreXML(b)
 		}
 		isImg := isMediaImage(strings.ToLower(f.Name))

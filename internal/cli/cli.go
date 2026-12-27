@@ -214,10 +214,15 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if *asJSON {
+		var code int
 		if len(results) == 1 {
-			return emitJSON(stdout, results[0])
+			code = emitJSON(stdout, results[0])
+		} else {
+			code = emitJSON(stdout, results)
 		}
-		return emitJSON(stdout, results)
+		if code != 0 {
+			return code
+		}
 	}
 	return exitCode
 }
@@ -658,10 +663,15 @@ func cmdFit(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *asJSON {
+		var code int
 		if len(summaries) == 1 {
-			return emitJSON(stdout, summaries[0])
+			code = emitJSON(stdout, summaries[0])
+		} else {
+			code = emitJSON(stdout, summaries)
 		}
-		return emitJSON(stdout, summaries)
+		if code != 0 {
+			return code
+		}
 	}
 	return exitCode
 }
@@ -713,18 +723,33 @@ func cmdScrub(args []string, stdout, stderr io.Writer) int {
 				out, err = imgproc.StripAndSetPNGDPI(data, meta.DPI)
 				ext = "png"
 			default:
+				kind := fileproc.DetectKind(inPath, data)
+				if kind == fileproc.KindDOCX || kind == fileproc.KindPPTX || kind == fileproc.KindXLSX {
+					res, compErr := fileproc.Compress(inPath, data, fileproc.Options{StripMetadata: true})
+					if compErr != nil {
+						fmt.Fprintf(stderr, "error scrubbing %s: %v\n", inPath, compErr)
+						exitCode = 1
+						continue
+					}
+					out = res.Data
+					ext = res.Ext
+					leaksWiped = res.LeaksWiped
+					break
+				}
 				fmt.Fprintf(stderr, "error scrubbing %s: unsupported format %q (use 'docfit fit' to re-encode)\n", inPath, meta.Format)
 				exitCode = 1
 				continue
 			}
-			if err != nil {
-				fmt.Fprintf(stderr, "error scrubbing %s: %v\n", inPath, err)
-				exitCode = 1
-				continue
-			}
-			after := imgproc.InspectMetadata(out)
-			if len(meta.Leaks) > len(after.Leaks) {
-				leaksWiped = len(meta.Leaks) - len(after.Leaks)
+			if ext == "jpg" || ext == "png" {
+				if err != nil {
+					fmt.Fprintf(stderr, "error scrubbing %s: %v\n", inPath, err)
+					exitCode = 1
+					continue
+				}
+				after := imgproc.InspectMetadata(out)
+				if len(meta.Leaks) > len(after.Leaks) {
+					leaksWiped = len(meta.Leaks) - len(after.Leaks)
+				}
 			}
 		}
 		dst := resolveOutputPath(inPath, *outPath, len(files) > 1, ext, "scrubbed")
@@ -751,7 +776,9 @@ func cmdScrub(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if *asJSON {
-		return emitJSON(stdout, results)
+		if code := emitJSON(stdout, results); code != 0 {
+			return code
+		}
 	}
 	return exitCode
 }

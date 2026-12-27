@@ -1,6 +1,8 @@
-// Cache-first Service Worker for docfit's static app shell ONLY.
+// Service Worker for docfit's static app shell ONLY.
 // User documents are NEVER sent over the network and NEVER cached.
-const CACHE = "docfit-shell-v2";
+// HTML uses network-first so UI updates appear immediately when online,
+// while still falling back to cache in Airplane Mode.
+const CACHE = "docfit-shell-v3";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -15,7 +17,6 @@ const SHELL_ASSETS = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE).then((cache) =>
-      // Use individual fetches so local server mode (no wasm files) still installs cleanly.
       Promise.allSettled(SHELL_ASSETS.map((url) => cache.add(url)))
     )
   );
@@ -36,7 +37,24 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/")) return; // Never cache API calls.
+  if (url.pathname.startsWith("/api/")) return;
+
+  const isHTML = req.mode === "navigate" || url.pathname.endsWith("/") || url.pathname.endsWith(".html");
+  if (isHTML) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const clone = res.clone();
+            caches.open(CACHE).then((c) => c.put(req, clone));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req).then((c) => c || caches.match("./index.html")))
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;

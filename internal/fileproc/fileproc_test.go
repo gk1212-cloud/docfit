@@ -3,9 +3,11 @@ package fileproc
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"io"
 	"math/rand"
 	"testing"
 )
@@ -116,5 +118,66 @@ func TestRejectZipSlipTraversal(t *testing.T) {
 	evil := makeSyntheticDOCX(t, true)
 	if _, err := Compress("evil.zip", evil, Options{}); err == nil {
 		t.Fatal("expected zip-slip traversal entry to be rejected")
+	}
+}
+
+func TestScrubAppXMLCompany(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, _ := zw.Create("word/document.xml")
+	_, _ = w.Write([]byte("<w:document/>"))
+	cw, _ := zw.Create("docProps/core.xml")
+	_, _ = cw.Write([]byte(`<cp:coreProperties><dc:creator>Ravi</dc:creator></cp:coreProperties>`))
+	aw, _ := zw.Create("docProps/app.xml")
+	_, _ = aw.Write([]byte(`<Properties><Company>Acme Secret Ltd</Company></Properties>`))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Compress("secret.docx", buf.Bytes(), Options{StripMetadata: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.AfterLeaks) != 0 || res.LeaksWiped != 2 {
+		t.Fatalf("expected both core.xml and app.xml leaks wiped, got wiped=%d after=%+v", res.LeaksWiped, res.AfterLeaks)
+	}
+	if bytes.Contains(res.Data, []byte("Acme Secret Ltd")) {
+		t.Fatal("Company leak survived compression")
+	}
+}
+
+func TestRecompressGZIPNative(t *testing.T) {
+	payload := bytes.Repeat([]byte("2026-12-27 INFO docfit native gzip recompress test\n"), 400)
+	var lvl1 bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&lvl1, gzip.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = gw.Write(payload)
+	_ = gw.Close()
+
+	res, err := Compress("logs.txt.gz", lvl1.Bytes(), Options{Format: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Ext != "gz" {
+		t.Fatalf("expected .gz output in auto mode for GZIP input, got %q", res.Ext)
+	}
+	if len(res.Data) < 2 || res.Data[0] != 0x1F || res.Data[1] != 0x8B {
+		t.Fatalf("expected GZIP magic bytes, got %x", res.Data[:min(4, len(res.Data))])
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(res.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gr.Close()
+	got, err := io.ReadAll(gr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("GZIP recompress round-trip mismatch")
+	}
+	if res.SizeBytes > lvl1.Len() {
+		t.Fatalf("expected size <= level-1 input (%d), got %d", lvl1.Len(), res.SizeBytes)
 	}
 }
