@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>docfit — Offline Document Formatter</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">docfit</span>
+      <span class="tagline">Exact KB, DPI &amp; pixel formatter — zero uploads</span>
+    </div>
+    <div class="privacy-badge" title="All image and PDF processing runs locally in RAM on 127.0.0.1">
+      <span class="dot"></span>
+      100% Offline • Nothing leaves this device
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <h2>Presets</h2>
+        <input id="presetSearch" type="search" placeholder="Search UPSC, SSC, PAN, visa..." autocomplete="off" />
+      </div>
+      <div id="presetList" class="preset-list"></div>
+      <p class="disclaimer">
+        Verify exact dimensions &amp; size limits against your latest official portal notification before submitting.
+      </p>
+    </aside>
+
+    <section class="workspace">
+      <div id="dropzone" class="dropzone" tabindex="0">
+        <input id="fileInput" type="file" multiple accept="image/jpeg,image/png,image/gif,image/bmp,application/pdf,.jpg,.jpeg,.png,.gif,.bmp,.pdf" hidden />
+        <div class="drop-content">
+          <div class="drop-icon">📄</div>
+          <p class="drop-title">Drop photos, signatures, or PDFs here</p>
+          <p class="drop-sub">or <button id="browseBtn" type="button" class="link-btn">choose files</button> • JPG, PNG, GIF, BMP, PDF</p>
+          <div id="fileQueue" class="file-queue"></div>
+        </div>
+      </div>
+
+      <div class="controls-card">
+        <div class="controls-head">
+          <div>
+            <h3 id="activePresetName">Custom Settings</h3>
+            <p id="activePresetDesc" class="muted">Select a preset on the left or tune exact constraints below.</p>
+          </div>
+          <div class="actions">
+            <button id="fitBtn" type="button" class="btn primary" disabled>Format Document</button>
+            <button id="mergeBtn" type="button" class="btn secondary" hidden>Merge to PDF</button>
+          </div>
+        </div>
+
+        <div class="grid">
+          <label>Format
+            <select id="optFormat">
+              <option value="auto">Auto</option>
+              <option value="jpg">JPG</option>
+              <option value="png">PNG</option>
+              <option value="pdf">PDF</option>
+            </select>
+          </label>
+          <label>Min KB
+            <input id="optMinKB" type="number" min="0" placeholder="e.g. 20" />
+          </label>
+          <label>Max KB
+            <input id="optMaxKB" type="number" min="0" placeholder="e.g. 50" />
+          </label>
+          <label>Width (px)
+            <input id="optWidth" type="number" min="0" placeholder="auto" />
+          </label>
+          <label>Height (px)
+            <input id="optHeight" type="number" min="0" placeholder="auto" />
+          </label>
+          <label>DPI
+            <input id="optDPI" type="number" min="72" max="1200" value="200" />
+          </label>
+          <label>Fit Mode
+            <select id="optFitMode">
+              <option value="cover">Cover (crop center)</option>
+              <option value="pad">Pad (white border)</option>
+              <option value="contain">Contain (max bounds)</option>
+              <option value="stretch">Stretch (exact)</option>
+            </select>
+          </label>
+          <label>PDF Page
+            <select id="optPageSize">
+              <option value="a4">A4</option>
+              <option value="letter">Letter</option>
+              <option value="fit">Fit to Image</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="toggles">
+          <label class="check"><input id="optStrip" type="checkbox" checked /> Strip EXIF / GPS / PDF metadata</label>
+          <label class="check"><input id="optSig" type="checkbox" /> Enhance signature (whiten paper)</label>
+          <label class="check"><input id="optGray" type="checkbox" /> Grayscale</label>
+          <label class="check"><input id="optDownscale" type="checkbox" /> Allow adaptive downscale if over max KB</label>
+        </div>
+      </div>
+
+      <div id="statusBar" class="status-bar" hidden></div>
+
+      <div id="resultCard" class="result-card" hidden>
+        <div class="result-header">
+          <div>
+            <span id="resultBadge" class="badge ok">Ready</span>
+            <strong id="resultTitle">output.jpg</strong>
+          </div>
+          <button id="downloadBtn" type="button" class="btn primary">Download</button>
+        </div>
+
+        <div class="stats-row">
+          <div class="stat">
+            <span class="stat-label">Before</span>
+            <strong id="statBefore">—</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">After</span>
+            <strong id="statAfter">—</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Change</span>
+            <strong id="statDelta">—</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Output</span>
+            <strong id="statDims">—</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Privacy Leaks Wiped</span>
+            <strong id="statLeaks">—</strong>
+          </div>
+        </div>
+
+        <div id="leaksPanel" class="leaks-panel" hidden></div>
+        <div class="preview-grid">
+          <div class="preview-box">
+            <div class="preview-label">Original</div>
+            <div id="beforePreview" class="preview-stage"></div>
+          </div>
+          <div class="preview-box">
+            <div class="preview-label">Formatted Output</div>
+            <div id="afterPreview" class="preview-stage"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

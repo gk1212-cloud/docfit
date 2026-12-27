@@ -1,0 +1,16 @@
+# Binaries
+/docfit
+/bin/
+/dist/
+*.exe
+
+# Temp / test outputs
+*.tmp
+/tmp/
+coverage.out
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
