@@ -13,7 +13,7 @@
 
   async function init() {
     if ("serviceWorker" in navigator && isWasmMode) {
-      navigator.serviceWorker.register("sw.js").catch(() => {});
+      navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
     }
 
     try {

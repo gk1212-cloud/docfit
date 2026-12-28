@@ -1,4 +1,4 @@
-VERSION ?= 0.1.0
+VERSION ?= 0.1.2
 LDFLAGS := -s -w -X github.com/gk1212-cloud/docfit/internal/cli.Version=$(VERSION)
 WASM_EXEC := $(shell go env GOROOT)/lib/wasm/wasm_exec.js
 

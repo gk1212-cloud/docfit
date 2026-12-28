@@ -2,7 +2,7 @@
 // User documents are NEVER sent over the network and NEVER cached.
 // HTML uses network-first so UI updates appear immediately when online,
 // while still falling back to cache in Airplane Mode.
-const CACHE = "docfit-shell-v3";
+const CACHE = "docfit-shell-v4";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -17,7 +17,7 @@ const SHELL_ASSETS = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE).then((cache) =>
-      Promise.allSettled(SHELL_ASSETS.map((url) => cache.add(url)))
+      Promise.allSettled(SHELL_ASSETS.map((url) => cache.add(new Request(url, { cache: "reload" }))))
     )
   );
   self.skipWaiting();
